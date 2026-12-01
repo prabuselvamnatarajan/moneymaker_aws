@@ -8,7 +8,7 @@ overlays. Deploy with `./scripts/deploy-k8s.sh --overlay <name>`.
 | `full` | local **k3s** (install if missing) | Traefik Ingress; hostPorts for local debugging |
 | `ci` | k3s / CI | E2E subset (`replicas: 0` for unused services) |
 | `dev` | **minikube** | nginx Ingress; host `algo.mrcobra.link`; self-signed TLS |
-| `prod` | **EKS** (via GitHub Actions) | ALB + ACM; ECR images; Swarm replica floor restored on six services |
+| `prod` | **EKS** (via GitHub Actions) | ALB + ACM; ECR images; Swarm replica floor restored on seven services |
 
 CPU, memory, application passwords, nginx, and `common-env` stay in the shared
 base for every overlay. Autoscaling policy (`maxReplicas: 5`, 90% CPU/memory,
@@ -92,15 +92,48 @@ Prod runs on EKS and is driven entirely by GitHub Actions:
 | --- | --- | --- |
 | `infra-apply.yml` | manual | `terraform/prod` plan → approval → apply, then `scripts/aws/install-cluster-addons.sh` (ALB controller, metrics-server, `k8s/cluster/storageclasses.yaml`) |
 | `deploy.yml` → **Deploy to EKS** | every push to `main` after unit + e2e pass | `scripts/aws/deploy-prod.sh`: copy `sha-<commit>` images Docker Hub → ECR, create `moneymaker-secrets` from `PROD_APP_SECRETS`, `deploy-k8s.sh --overlay prod`, point `algo.mrcobra.link` at the ALB, smoke test |
+| `market-hours.yml` | 08:17 and 16:07 IST Mon–Fri (+ retries) | `scripts/aws/market-mode.sh auto`: open = full capacity, close = live-trading services to 0, shared ones to 1, node floor 2 → 1 |
 | `infra-destroy.yml` | manual | `scripts/aws/teardown-cluster.sh` (DNS, namespace, ALB, volumes) then `terraform destroy` |
 
 Setup order and GitHub settings: [`terraform/prod/README.md`](../terraform/prod/README.md)
 and [`.github/workflows/deploy-secrets.example.txt`](../.github/workflows/deploy-secrets.example.txt).
 
+### Market-hours capacity
+
+Nodes are `m7i.xlarge` (4 vCPU / 16 GiB, 58 pods) in one AZ, sized by Cluster
+Autoscaler between the node group's min and max (6). `market-mode.sh` moves
+the min. Market hours need 2 nodes (about 70 pods at their floors), after hours
+everything left fits on 1, and HPA peaks reach about 5:
+
+| | Market (08:00–16:00 IST, Mon–Fri) | After hours / weekends |
+| --- | --- | --- |
+| Live trading (Upstox feed + login, quote/orderbook/funds/contracts APIs, live strategies, mongo-express, redisinsight) | normal | **0** |
+| Shared consumers, backtest-streamer/client (floor 3) | 3 (HPA up to 5) | **1** |
+| Mongo, Redis, Kafka, backtest-app/UI, `*-backtest` strategies, placeorder, LTP/OHLC/option chain, … | normal | normal |
+| Node group min | 2 | 1 (autoscaler removes idle nodes) |
+
+Kafka and ZooKeeper keep their data inside the container, so moving them
+loses it. The prod overlay (`stateful-placement.yaml` and its patches) marks
+them `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, makes the
+brokers run on ZooKeeper's node, and gives the four of them a PriorityClass so
+they can push ordinary pods off that node. Only that one node is pinned, and it
+is the after-hours node.
+
+CI checks this on every push (job "Infra checks"):
+`scripts/aws/tests/market-mode.test.sh` runs `market-mode.sh` against fake
+`kubectl`/`aws`, and `scripts/aws/tests/prod_config_test.py` checks the
+overlay, the Terraform defaults and that the Cluster Autoscaler image matches
+`kubernetes_version`.
+
+Edit the `SLEEP` / `REDUCE` lists at the top of `scripts/aws/market-mode.sh`
+to change what sleeps. Force a mode: Actions → Market Hours Capacity → Run
+workflow (`open` / `close`). Every deploy runs `auto`, so a deploy at night
+does not wake live trading.
+
 What the `prod` overlay changes vs base: Ingress class `alb`, host
 `algo.mrcobra.link`, ACM TLS at the ALB, ALB → `reverse-proxy:443` (HTTPS) with
 health check `/backtestapp/health`; `hostPort` removed; Mongo bootstrap signal
-and `backtest-data` on EFS (RWX); replica floor of 3 on six services; the base
+and `backtest-data` on EFS (RWX); replica floor of 3 on seven services; Kafka/ZooKeeper pinned to one node and never drained by the autoscaler; the base
 dev Secret `moneymaker-secrets` is dropped (created by the deploy instead);
 every workload gets `imagePullSecrets: dockerhub-pull`. Image names are pointed
 at ECR by an `images:` block the deploy appends on the runner.

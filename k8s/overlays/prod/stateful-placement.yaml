@@ -1,0 +1,22 @@
+# Kafka brokers and ZooKeeper keep their data in the container (no volume), so
+# moving one of them is a data loss, not a restart: a new ZooKeeper comes up
+# empty and the brokers lose their topics or stop on a cluster-id mismatch.
+#
+# - cluster-autoscaler.kubernetes.io/safe-to-evict: "false" (patched onto the
+#   pods in kustomization.yaml) stops Cluster Autoscaler from draining their
+#   node when it scales down after market hours.
+# - The brokers must run on ZooKeeper's node, so only ONE node is pinned and
+#   the rest can still be removed. That node is the after-hours floor of 1.
+# - This PriorityClass lets the four of them preempt ordinary pods if their
+#   node is full (for example after a restart). The preempted pods go Pending
+#   and Cluster Autoscaler adds a node for them.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: moneymaker-pinned-data
+  labels:
+    app.kubernetes.io/part-of: moneymaker
+value: 100000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: Kafka and ZooKeeper (container storage, pinned to one node). Preempts ordinary pods to stay on that node.

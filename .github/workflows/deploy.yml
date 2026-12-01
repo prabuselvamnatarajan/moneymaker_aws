@@ -98,6 +98,31 @@ jobs:
           DEPLOY_TAG: ${{ steps.set-tag.outputs.deploy_tag }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
+  infra:
+    name: Infra checks (prod overlay, market-mode, add-on versions)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Shellcheck prod scripts
+        run: shellcheck -S warning scripts/aws/*.sh scripts/aws/tests/*.sh
+
+      - name: market-mode.sh against fake kubectl/aws
+        run: bash scripts/aws/tests/market-mode.test.sh
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prod overlay, Terraform defaults and add-on versions
+        run: |
+          python -m pip install --quiet pyyaml
+          python scripts/aws/tests/prod_config_test.py
+
   unit:
     name: Unit tests (${{ matrix.image }})
     needs: build
@@ -282,7 +307,7 @@ jobs:
 
   deploy:
     name: Deploy to EKS
-    needs: [build, unit, e2e]
+    needs: [build, unit, e2e, infra]
     # Off until the Infrastructure Apply workflow has created the cluster:
     # set repository variable PROD_DEPLOY_ENABLED=true afterwards.
     if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PROD_DEPLOY_ENABLED == 'true'

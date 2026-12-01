@@ -1,0 +1,159 @@
+"""Static checks on the prod overlay, Terraform defaults and add-on versions.
+
+Needs PyYAML and either `kustomize` or `kubectl` on PATH. No cluster needed.
+    python3 scripts/aws/tests/prod_config_test.py
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+PINNED = {"zookeeper", "kafka-broker-1", "kafka-broker-2", "kafka-broker-3"}
+SAFE_TO_EVICT = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+
+
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def build_prod():
+    overlay = os.path.join(ROOT, "k8s/overlays/prod")
+    if shutil.which("kustomize"):
+        cmd = ["kustomize", "build", overlay]
+    else:
+        cmd = ["kubectl", "kustomize", overlay]
+    out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    return [d for d in yaml.safe_load_all(out) if d]
+
+
+def tf_default(name):
+    m = re.search(r'variable "%s" \{.*?default\s*=\s*(.+?)\n' % name, read("terraform/prod/variables.tf"), re.S)
+    return m.group(1).strip()
+
+
+def tfvars(name):
+    m = re.search(r"^%s\s*=\s*(.+?)(\s*#.*)?$" % name, read("terraform/prod/terraform.tfvars.example"), re.M)
+    return m.group(1).strip()
+
+
+def shell_default(rel, var):
+    m = re.search(r'^%s="\$\{%s:-([^}]*)\}"' % (var, var), read(rel), re.M)
+    return m.group(1)
+
+
+class ProdOverlay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = build_prod()
+        cls.workloads = {
+            d["metadata"]["name"]: d for d in cls.docs if d["kind"] in ("Deployment", "StatefulSet")
+        }
+
+    def test_tc_infra_001_kafka_and_zookeeper_are_never_drained(self):
+        classes = {d["metadata"]["name"] for d in self.docs if d["kind"] == "PriorityClass"}
+        for name in sorted(PINNED):
+            tmpl = self.workloads[name]["spec"]["template"]
+            self.assertEqual((tmpl["metadata"].get("annotations") or {}).get(SAFE_TO_EVICT), "false", name)
+            self.assertIn(tmpl["spec"].get("priorityClassName"), classes, name)
+
+    def test_tc_infra_002_brokers_run_on_zookeepers_node(self):
+        zk_labels = self.workloads["zookeeper"]["spec"]["template"]["metadata"]["labels"]
+        for name in ("kafka-broker-1", "kafka-broker-2", "kafka-broker-3"):
+            terms = self.workloads[name]["spec"]["template"]["spec"]["affinity"]["podAffinity"][
+                "requiredDuringSchedulingIgnoredDuringExecution"
+            ]
+            self.assertEqual(len(terms), 1, name)
+            self.assertEqual(terms[0]["topologyKey"], "kubernetes.io/hostname", name)
+            for k, v in terms[0]["labelSelector"]["matchLabels"].items():
+                self.assertEqual(zk_labels.get(k), v, name)
+
+    def test_tc_infra_003_only_kafka_and_zookeeper_pin_a_node(self):
+        pinned = {
+            name
+            for name, d in self.workloads.items()
+            if (d["spec"]["template"]["metadata"].get("annotations") or {}).get(SAFE_TO_EVICT) == "false"
+        }
+        self.assertEqual(pinned, PINNED)
+
+    def test_tc_infra_004_reduce_list_matches_the_prod_replica_floor(self):
+        floor3 = {
+            d["metadata"]["name"]
+            for d in self.docs
+            if d["kind"] == "HorizontalPodAutoscaler" and d["spec"].get("minReplicas", 1) > 1
+        }
+        script = read("scripts/aws/market-mode.sh")
+        reduce = set(re.search(r'^REDUCE="\n(.*?)"', script, re.M | re.S).group(1).split())
+        self.assertEqual(reduce, floor3)
+
+
+class Versions(unittest.TestCase):
+    def test_tc_infra_005_autoscaler_matches_kubernetes_minor(self):
+        k8s = tf_default("kubernetes_version").strip('"')
+        self.assertEqual(tfvars("kubernetes_version").strip('"'), k8s)
+        tag = shell_default("scripts/aws/install-cluster-addons.sh", "CLUSTER_AUTOSCALER_IMAGE_TAG")
+        self.assertRegex(tag, r"^v\d+\.\d+\.\d+$")
+        self.assertEqual(".".join(tag[1:].split(".")[:2]), k8s)
+
+    def test_tc_infra_006_every_chart_is_pinned(self):
+        for var in (
+            "ALB_CONTROLLER_CHART_VERSION",
+            "METRICS_SERVER_CHART_VERSION",
+            "CLUSTER_AUTOSCALER_CHART_VERSION",
+        ):
+            self.assertRegex(shell_default("scripts/aws/install-cluster-addons.sh", var), r"^\d+\.\d+\.\d+$", var)
+
+    def test_tc_infra_007_addons_refuse_a_mismatched_autoscaler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = os.path.join(tmp, "calls")
+            for tool in ("aws", "kubectl", "helm"):
+                path = os.path.join(tmp, tool)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write('#!/usr/bin/env bash\necho "%s $*" >>"%s"\n' % (tool, calls))
+                os.chmod(path, 0o755)
+            outputs = {
+                k: {"value": "x"}
+                for k in (
+                    "cluster_name aws_region vpc_id alb_controller_role_arn efs_file_system_id "
+                    "acm_certificate_arn ecr_registry domain_name route53_zone_id "
+                    "cluster_autoscaler_role_arn node_group_name"
+                ).split()
+            }
+            outputs["kubernetes_version"] = {"value": "1.37"}
+            outputs["ecr_repositories"] = {"value": ["a"]}
+            tf_out = os.path.join(tmp, "outputs.json")
+            with open(tf_out, "w", encoding="utf-8") as fh:
+                json.dump(outputs, fh)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], TF_OUTPUTS=tf_out,
+                       CLUSTER_AUTOSCALER_IMAGE_TAG="v1.36.1")
+            res = subprocess.run(["bash", os.path.join(ROOT, "scripts/aws/install-cluster-addons.sh")],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("does not match Kubernetes 1.37", res.stderr)
+            self.assertFalse(os.path.exists(calls), "nothing may be installed after a mismatch")
+
+
+class Nodes(unittest.TestCase):
+    def test_tc_infra_008_node_sizes_agree(self):
+        types = json.loads(tf_default("node_instance_types"))
+        self.assertEqual(json.loads(tfvars("node_instance_types")), types)
+        # Cluster Autoscaler assumes one shape per node group.
+        self.assertEqual(len({t.split(".")[1] for t in types}), 1, types)
+        market = int(shell_default("scripts/aws/market-mode.sh", "MARKET_MIN_NODES"))
+        after = int(shell_default("scripts/aws/market-mode.sh", "AFTER_HOURS_MIN_NODES"))
+        node_max = int(tf_default("node_max_size"))
+        self.assertEqual(int(tfvars("node_max_size")), node_max)
+        self.assertLessEqual(after, market)
+        self.assertLessEqual(market, node_max)
+        self.assertEqual(after, 1, "after hours should run on one node")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
