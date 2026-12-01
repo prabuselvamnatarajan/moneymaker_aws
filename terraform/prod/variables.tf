@@ -25,9 +25,11 @@ variable "availability_zones" {
 variable "node_instance_types" {
   description = "EC2 instance types for the managed node group, in preference order. Keep them the same size (Cluster Autoscaler assumes one shape per group)."
   type        = list(string)
-  # 2 vCPU / 8 GiB. Small nodes let capacity follow the market-hours schedule
-  # in small steps; t3.large is the fallback if t3a capacity is short.
-  default = ["t3a.large", "t3.large"]
+  # 4 vCPU / 16 GiB, 58 pods each. After hours everything left running fits on
+  # one node; market hours need two (pod count), HPA peaks up to five. Nodes of
+  # this size let capacity follow the schedule in small, cheap steps.
+  # m6i.xlarge (same shape) is the fallback if m7i capacity is short.
+  default = ["m7i.xlarge", "m6i.xlarge"]
 }
 
 variable "node_availability_zone" {
@@ -39,7 +41,7 @@ variable "node_availability_zone" {
 variable "node_desired_size" {
   description = "Initial node count only; afterwards Cluster Autoscaler owns it (ignored by Terraform)"
   type        = number
-  default     = 4
+  default     = 2
 }
 
 variable "node_min_size" {
@@ -69,7 +71,9 @@ variable "route53_zone_name" {
 variable "kubernetes_version" {
   description = "EKS Kubernetes version. EKS upgrades one minor version at a time; the node group and add-ons follow it (eks.tf)."
   type        = string
-  default     = "1.35"
+  # 1.36, not 1.37: Cluster Autoscaler has no 1.37 release yet and only
+  # supports its own minor (scripts/aws/install-cluster-addons.sh checks).
+  default = "1.36"
 }
 
 variable "cluster_admin_arns" {

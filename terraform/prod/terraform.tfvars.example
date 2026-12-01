@@ -6,15 +6,15 @@ cluster_name       = "moneymaker-prod"
 vpc_cidr           = "10.40.0.0/16"
 availability_zones = ["ap-south-1a", "ap-south-1b", "ap-south-1c"]
 
-node_instance_types    = ["t3a.large", "t3.large"]
+node_instance_types    = ["m7i.xlarge", "m6i.xlarge"]
 node_availability_zone = "ap-south-1a"
-node_desired_size      = 4 # initial only; Cluster Autoscaler owns it
-node_min_size          = 1 # initial only; market-mode.sh sets 4 in market hours
+node_desired_size      = 2 # initial only; Cluster Autoscaler owns it
+node_min_size          = 1 # initial only; market-mode.sh sets 2 in market hours
 node_max_size          = 6
 
 domain_name        = "algo.mrcobra.link"
 route53_zone_name  = "mrcobra.link"
-kubernetes_version = "1.35"
+kubernetes_version = "1.36"
 
 # Who may run kubectl against the cluster. The workflows add AWS_ROLE_ARN.
 cluster_admin_arns = [

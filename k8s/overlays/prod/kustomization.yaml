@@ -11,6 +11,7 @@ resources:
   - ../../base
   - mongo-init-signal-pvc.yaml
   - disruption-budgets.yaml
+  - stateful-placement.yaml
 
 # ACM certificate ARN from terraform/prod output (acm_certificate_arn).
 # The tracked file is a placeholder; deploy-prod.sh overwrites it on the runner.
@@ -90,6 +91,32 @@ patches:
         value: algo.mrcobra.link
       - op: remove
         path: /spec/tls
+
+  # --- Kafka + ZooKeeper: never drained, all on one node (stateful-placement.yaml) ---
+  - target:
+      kind: StatefulSet
+      name: ^(zookeeper|kafka-broker-[123])$
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value:
+          cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+      - op: add
+        path: /spec/template/spec/priorityClassName
+        value: moneymaker-pinned-data
+  - target:
+      kind: StatefulSet
+      name: ^kafka-broker-[123]$
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          podAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    app: zookeeper
+                topologyKey: kubernetes.io/hostname
 
   # --- Swarm replica floor: Deployment replicas + HPA minReplicas = 3 ---
   - target:

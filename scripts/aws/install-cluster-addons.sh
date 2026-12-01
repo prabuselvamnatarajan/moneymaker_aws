@@ -14,9 +14,11 @@ set -euo pipefail
 
 ALB_CONTROLLER_CHART_VERSION="${ALB_CONTROLLER_CHART_VERSION:-3.7.0}"
 METRICS_SERVER_CHART_VERSION="${METRICS_SERVER_CHART_VERSION:-3.12.2}"
-# Empty = latest chart. The image tag is pinned to the cluster's minor version
-# below, which is what Cluster Autoscaler supports.
-CLUSTER_AUTOSCALER_CHART_VERSION="${CLUSTER_AUTOSCALER_CHART_VERSION:-}"
+# Cluster Autoscaler supports only the Kubernetes minor it was released for, so
+# the image minor must equal kubernetes_version (checked below). Bump both
+# together with terraform/prod kubernetes_version.
+CLUSTER_AUTOSCALER_CHART_VERSION="${CLUSTER_AUTOSCALER_CHART_VERSION:-9.59.0}"
+CLUSTER_AUTOSCALER_IMAGE_TAG="${CLUSTER_AUTOSCALER_IMAGE_TAG:-v1.36.1}"
 
 : "${TF_OUTPUTS:?TF_OUTPUTS must point at terraform output -json}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -35,6 +37,11 @@ DOMAIN_NAME="$(out domain_name)"
 ZONE_ID="$(out route53_zone_id)"
 CA_ROLE_ARN="$(out cluster_autoscaler_role_arn)"
 K8S_VERSION="$(out kubernetes_version)"
+_ca_minor="$(printf '%s' "${CLUSTER_AUTOSCALER_IMAGE_TAG#v}" | cut -d. -f1,2)"
+if [ "$_ca_minor" != "$K8S_VERSION" ]; then
+  echo "ERROR: Cluster Autoscaler $CLUSTER_AUTOSCALER_IMAGE_TAG does not match Kubernetes $K8S_VERSION; set CLUSTER_AUTOSCALER_IMAGE_TAG to a v$K8S_VERSION.x release" >&2
+  exit 1
+fi
 ECR_REPOSITORIES="$(jq -er '.ecr_repositories.value | join(" ")' "$TF_OUTPUTS")"
 
 log "Configuring kubectl for $CLUSTER_NAME ($AWS_REGION)"
@@ -69,20 +76,19 @@ helm upgrade --install metrics-server metrics-server/metrics-server \
   --version "$METRICS_SERVER_CHART_VERSION" \
   --wait --timeout 10m
 
-log "Installing Cluster Autoscaler (image v${K8S_VERSION}.0)"
+log "Installing Cluster Autoscaler chart $CLUSTER_AUTOSCALER_CHART_VERSION (image $CLUSTER_AUTOSCALER_IMAGE_TAG)"
 # skip-nodes-with-system-pods=false: kube-system Deployments (CoreDNS, CSI and
 #   ALB controllers) would otherwise pin every node they land on, and nodes
 #   would never scale down after market hours. PDBs are still honoured.
-# skip-nodes-with-local-storage=false: Kafka/ZooKeeper use container storage;
-#   moving them is the same as a restart.
-_ca_version_args=""
-[ -n "$CLUSTER_AUTOSCALER_CHART_VERSION" ] && _ca_version_args="--version $CLUSTER_AUTOSCALER_CHART_VERSION"
-# shellcheck disable=SC2086
+# skip-nodes-with-local-storage=false: emptyDir pods may move. Kafka and
+#   ZooKeeper keep data in the container, so the prod overlay marks them
+#   safe-to-evict=false and keeps them on one node (stateful-placement.yaml).
 helm upgrade --install cluster-autoscaler autoscaler/cluster-autoscaler \
-  --namespace kube-system $_ca_version_args \
+  --namespace kube-system \
+  --version "$CLUSTER_AUTOSCALER_CHART_VERSION" \
   --set autoDiscovery.clusterName="$CLUSTER_NAME" \
   --set awsRegion="$AWS_REGION" \
-  --set image.tag="v${K8S_VERSION}.0" \
+  --set image.tag="$CLUSTER_AUTOSCALER_IMAGE_TAG" \
   --set rbac.serviceAccount.create=true \
   --set rbac.serviceAccount.name=cluster-autoscaler \
   --set rbac.serviceAccount.annotations."eks\.amazonaws\.com/role-arn"="$CA_ROLE_ARN" \

@@ -24,7 +24,9 @@ set -euo pipefail
 : "${AWS_REGION:?}" "${CLUSTER_NAME:?}"
 MODE="${1:-auto}"
 NAMESPACE=moneymaker
-MARKET_MIN_NODES="${MARKET_MIN_NODES:-4}"
+# Nodes are m7i.xlarge (4 vCPU / 16 GiB, 58 pods). Market hours need 2 for the
+# ~70 pods at their floors; after hours everything left fits on 1.
+MARKET_MIN_NODES="${MARKET_MIN_NODES:-2}"
 AFTER_HOURS_MIN_NODES="${AFTER_HOURS_MIN_NODES:-1}"
 # open window in IST, Monday(1)-Friday(5): 08:00 <= now < 16:00
 OPEN_FROM="${OPEN_FROM:-0800}"
@@ -86,6 +88,7 @@ exists() { kubectl -n "$NAMESPACE" get "$1" "$2" >/dev/null 2>&1; }
 get() { kubectl -n "$NAMESPACE" get "$1" "$2" -o "jsonpath=$3" 2>/dev/null || true; }
 
 # Remember the market-hours value once, from a live object that still has it.
+# A later value above 1 replaces it (a deploy may have raised the floor).
 remember() { # kind name annotation current
   _have=$(get "$1" "$2" "{.metadata.annotations.moneymaker\.io/${3#moneymaker.io/}}")
   if [ -z "$_have" ] || { [ "$4" -gt 1 ] && [ "$4" != "$_have" ]; }; then
@@ -96,12 +99,17 @@ remember() { # kind name annotation current
 close_deploy() { # name target_replicas
   exists deployment "$1" || { log "skip $1 (not deployed)"; return 0; }
   _cur=$(get deployment "$1" '{.spec.replicas}')
-  [ "${_cur:-0}" -gt 0 ] && remember deployment "$1" "$ANN_REPLICAS" "$_cur"
+  _market=${_cur:-0}
   if exists hpa "$1"; then
     _min=$(get hpa "$1" '{.spec.minReplicas}')
     [ "${_min:-1}" -gt 1 ] && remember hpa "$1" "$ANN_HPA_MIN" "$_min"
     [ "${_min:-1}" -gt 1 ] && kubectl -n "$NAMESPACE" patch hpa "$1" --type merge -p '{"spec":{"minReplicas":1}}' >/dev/null
+    # The HPA owns the replica count, so the market-hours value is its floor,
+    # not whatever it had scaled up to at close. It scales up again from there.
+    _market=$(get hpa "$1" "{.metadata.annotations.moneymaker\.io/market-min-replicas}")
+    _market=${_market:-${_min:-1}}
   fi
+  [ "$_market" -gt 0 ] && remember deployment "$1" "$ANN_REPLICAS" "$_market"
   # replicas=0 also pauses the HPA (it does not scale a Deployment up from 0).
   if [ "${_cur:-0}" != "$2" ]; then
     log "$1: $_cur -> $2"

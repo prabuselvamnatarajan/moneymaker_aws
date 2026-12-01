@@ -10,7 +10,7 @@ State lives in the S3 bucket created by [`../bootstrap`](../bootstrap).
 | Resource | Purpose |
 | --- | --- |
 | VPC, 3 public + 3 private subnets, NAT gateway | Network for EKS and the ALB |
-| EKS cluster + managed node group (`t3a.large`, one AZ, 1–6, sized by Cluster Autoscaler) | Kubernetes control plane and workers |
+| EKS cluster + managed node group (`m7i.xlarge`, one AZ, 1–6, sized by Cluster Autoscaler) | Kubernetes control plane and workers |
 | EKS access entries (`cluster_admin_arns`) | Who can use kubectl (GitHub role + `EKS_ADMIN_ARNS`) |
 | EBS CSI + EFS CSI add-ons (IRSA roles in `csi_iam.tf`) | gp3 volumes for Mongo/Redis; RWX EFS volumes |
 | EFS + access points | Mongo init signal and shared `backtest-data` |
