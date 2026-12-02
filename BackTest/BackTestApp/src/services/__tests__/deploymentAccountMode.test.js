@@ -213,12 +213,21 @@ describe("account type rules", () => {
     );
   });
 
-  it("TC-ACCT-104: createAccount accepts a LIVE account on an external broker", async () => {
-    stub(Broker, "findById", async (id) => ({ _id: id, is_internal: false }));
+  it("TC-ACCT-104: createAccount accepts a LIVE account on the user's own external broker", async () => {
+    stub(Broker, "findById", async (id) => ({ _id: id, is_internal: false, user_id: String(userId) }));
     let saved;
     stub(Account.prototype, "save", async function () { saved = this; return this; });
     await createAccount(userId, { account_name: "l", account_type: "LIVE", initial_balance: 1, broker_id: new mongoose.Types.ObjectId() });
     assert.equal(saved.account_type, "LIVE");
+  });
+
+  it("TC-ACCT-106: createAccount refuses a LIVE account on someone else's broker", async () => {
+    stub(Broker, "findById", async (id) => ({ _id: id, is_internal: false, user_id: "someone-else" }));
+    stub(Account.prototype, "save", async () => { throw new Error("save must not be reached"); });
+    await assert.rejects(
+      createAccount(userId, { account_name: "l", account_type: "LIVE", initial_balance: 1, broker_id: new mongoose.Types.ObjectId() }),
+      (err) => err.statusCode === 403
+    );
   });
 
   it("TC-ACCT-105: updateAccount refuses moving a LIVE account onto the internal broker", async () => {

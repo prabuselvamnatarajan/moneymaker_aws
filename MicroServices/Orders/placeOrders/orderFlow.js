@@ -1,6 +1,10 @@
+import { brokerRefFor } from './brokerRef.js';
+import { BROKER_HOLDS_ORDER, LIVE_ORDER_STATES } from './liveOrderGate.js';
+import { estimateOrderCost } from './reservations.js';
+
 /**
  * Order flow for the placeOrders gateway. Dependencies are injected so the
- * broker / ledger ordering and failure handling can be unit tested.
+ * ordering and failure handling can be unit tested.
  */
 export function closingBalanceOf(ledgerResponse) {
     const { data: { closing_balance } = {} } = ledgerResponse || {};
@@ -20,149 +24,192 @@ function retrySafe(err, safe) {
     return e;
 }
 
+/** A BUY that opens or adds to a position needs cash; exits and forced flattens never wait for it. */
+export function isEntryBuy(body = {}) {
+    return String(body.transaction_type).toUpperCase() === 'BUY' && !body.force_close && !(body.strategy_details && body.strategy_details.force_close);
+}
+
+/** Where a broker keeps the order (Groww looks orders up per segment). */
+function segmentOf(brokerBody) {
+    return (brokerBody && brokerBody.segment) || null;
+}
+
 export function createOrderFlow(deps) {
-    function ledgerBodyFor(body, strategy_details, brokerRef, brokerOrderIds) {
-        return {
-            ...body,
-            broker_execution: { broker: strategy_details.external_broker_id || 'upstox', broker_ref: brokerRef, broker_order_ids: brokerOrderIds },
-        };
+    const log = deps.logger || console;
+
+    /** Release what a request holds when the broker certainly holds no order. */
+    async function releaseAll(clientOrderId, record) {
+        const { liveOrderGate, reservations } = deps;
+        if (record.reserved && reservations) {
+            await reservations.release(record.account_id, clientOrderId).catch((err) => {
+                log.error(`Failed to release the reservation for ${clientOrderId} (expires on its own):`, err.message || err);
+            });
+        }
+        await liveOrderGate.release(clientOrderId).catch((err) => {
+            log.error(`Failed to release the order gate for ${clientOrderId}; a retry will be refused until it expires:`, err.message || err);
+        });
     }
 
     /**
-     * A request for a client_order_id that already reached the broker.
-     * Accepted: answer as the first request did, without a second broker call.
-     * The ledger write is repeated (idempotent on client_order_id) so a retry
-     * heals a ledger write the first request lost; the balance is left alone.
-     * Still in flight or unknown: refuse, and tell the strategy not to resend.
+     * A request for a client_order_id that was already sent. If the broker holds
+     * the order, answer as the first request did (the tracker books it). If the
+     * outcome is still open (in flight, unknown) or it was rejected, refuse and
+     * tell the strategy not to resend.
      */
-    async function handleDuplicate(body, strategy_details, clientOrderId, existing = {}) {
-        if (existing.state !== 'ACCEPTED') {
-            throw retrySafe(
-                httpError(409, `LIVE order ${clientOrderId} was already submitted (state ${existing.state || 'unknown'}); not sent again`),
-                false
-            );
+    function answerDuplicate(clientOrderId, existing = {}) {
+        if (BROKER_HOLDS_ORDER.has(existing.state)) {
+            log.warn(`Duplicate LIVE order ${clientOrderId}: the broker already holds it (${existing.state}); not sent again.`);
+            return {
+                status: 'success',
+                duplicate: true,
+                broker: existing.broker,
+                broker_ref: existing.broker_ref,
+                data: { order_ids: existing.broker_order_ids || [] },
+            };
         }
-        console.warn(`Duplicate LIVE order ${clientOrderId}: already accepted by the broker; not sent again.`);
-        const brokerOrderIds = existing.broker_order_ids || [];
-        try {
-            await deps.recordTradeInLedger(ledgerBodyFor(body, strategy_details, existing.broker_ref, brokerOrderIds));
-        } catch (err) {
-            console.error(`CRITICAL: ledger write for accepted order ${clientOrderId} failed again:`, err.message || err);
-        }
-        return { status: 'success', duplicate: true, data: { order_ids: brokerOrderIds } };
-    }
-
-    async function releaseClaim(clientOrderId) {
-        try {
-            await deps.liveOrderGate.release(clientOrderId);
-        } catch (err) {
-            console.error(`Failed to release the order gate for ${clientOrderId}; a retry will be refused until it expires:`, err.message || err);
-        }
+        throw retrySafe(
+            httpError(409, `LIVE order ${clientOrderId} was already submitted (state ${existing.state || 'unknown'}); not sent again`),
+            false
+        );
     }
 
     /**
-     * Live order with an external broker. The broker is always called first and
-     * the ledger is written only after the broker accepts, so a rejection never
-     * leaves a ledger trade (or a ledger-written Redis balance) behind.
-     * The broker is called at most once per client_order_id (liveOrderGate), and
-     * every error says whether the strategy may resend (`retrySafe`).
-     * The response is sent only after the broker call, the ledger write and the
-     * Redis balance update have all finished, so the strategy's next tick always
-     * sees the post-order balance.
+     * Live order with an external broker, answered as soon as the broker accepts.
+     *
+     * 1. Validate and build the broker's body (400 before anything is held).
+     * 2. Claim the client_order_id: at most one broker call per id, across retries and pods.
+     * 3. In parallel: the broker session, and the account's entry freeze.
+     * 4. Rate limit per broker user, then reserve the cash for an entry BUY
+     *    (one Lua script: two deployments on one account cannot spend the same rupee).
+     * 5. Place the order once, with a hard deadline.
+     *    - accepted: record ACCEPTED, hand it to the tracker, answer success.
+     *      The ledger is written by the tracker from the broker's fills.
+     *    - rejected / not sent: release everything; the strategy may resend.
+     *    - unknown (timeout, 5xx): keep everything held, let the tracker find
+     *      the order by our reference; the strategy must not resend.
      */
-    async function handleLiveBrokerOrder(body, strategy_details, isBacktest) {
-        const { getAccessTokenFromRedis, placeOrders, buildBrokerOrderPayload, liveOrderGate, getClientOrderId } = deps;
-        // Validate the Upstox payload before anything else; throws 400 on bad input.
-        const brokerPayloadObject = buildBrokerOrderPayload(body);
-        const brokerPayload = JSON.stringify(brokerPayloadObject);
+    async function handleLiveBrokerOrder(body, strategy_details) {
+        const { registry, liveOrderGate, getClientOrderId, rateLimiter, reservations, entryFreeze, tracker, journal } = deps;
+        const adapter = registry.get(strategy_details.external_broker_id);
         const clientOrderId = String(getClientOrderId(body));
-        const brokerRef = brokerPayloadObject.tag;
+        const brokerRef = brokerRefFor(clientOrderId);
+        const entry = isEntryBuy(body);
 
-        // At most one broker call per client_order_id, across retries and pods.
+        let brokerBody;
+        try {
+            brokerBody = await adapter.buildOrder(body, { brokerRef });
+        } catch (err) {
+            // Validation (400/409) or the instrument lookup failing; nothing is held.
+            if (!err.statusCode) err.statusCode = 503;
+            throw retrySafe(err, err.statusCode >= 500);
+        }
+
+        let estimatedCost = 0;
+        if (entry) {
+            estimatedCost = estimateOrderCost(body);
+            if (!(estimatedCost > 0)) {
+                throw retrySafe(httpError(400, 'LIVE BUY refused: no price or ltp to size the cash reservation'), false);
+            }
+        }
+
+        const record = {
+            broker: adapter.id,
+            broker_ref: brokerRef,
+            user_id: String(strategy_details.user_id),
+            account_id: strategy_details.account_id != null ? String(strategy_details.account_id) : null,
+            deployment_id: strategy_details.deployment_id != null ? String(strategy_details.deployment_id) : null,
+            side: String(body.transaction_type).toUpperCase(),
+            quantity: Number(body.quantity),
+            price: Number(body.price) || Number(body.ltp) || 0,
+            segment: segmentOf(brokerBody),
+            entry,
+            reserved: false,
+            estimated_cost: estimatedCost,
+            submitted_at: new Date().toISOString(),
+            ledger_body: body,
+        };
+
         let claim;
         try {
-            claim = await liveOrderGate.claim(clientOrderId);
+            claim = await liveOrderGate.claim(clientOrderId, record);
         } catch (err) {
-            // The broker was not called, so the strategy may retry.
             throw retrySafe(httpError(503, `LIVE order refused: order gate unavailable (${err.message || err})`), true);
         }
         if (!claim.claimed) {
-            return handleDuplicate(body, strategy_details, clientOrderId, claim.existing);
+            return answerDuplicate(clientOrderId, claim.existing);
         }
 
-        let access_token;
+        let session;
         try {
-            // Throws 401 if token missing/expired — no silent fallback.
-            access_token = await getAccessTokenFromRedis(strategy_details.user_id);
+            const [s, frozen] = await Promise.all([
+                adapter.getSession(record.user_id),
+                entry && record.account_id ? entryFreeze.isFrozen(record.account_id) : null,
+            ]);
+            session = s;
+            if (frozen) {
+                throw retrySafe(httpError(423, `LIVE entry refused: new entries on account ${record.account_id} are frozen (${frozen.reason}). Exits are still allowed.`), false);
+            }
+            const allowed = await rateLimiter.take(`${adapter.id}:${record.user_id}`, adapter.limits.ordersPerSecond);
+            if (!allowed) {
+                throw retrySafe(httpError(429, `LIVE order refused: ${adapter.name} order rate limit reached for this user; try on the next tick`), true);
+            }
+            if (entry) {
+                if (!record.account_id) throw retrySafe(httpError(400, 'LIVE BUY refused: strategy_details.account_id is required'), false);
+                const r = await reservations.reserve(record.account_id, clientOrderId, estimatedCost);
+                if (!r.ok) {
+                    throw retrySafe(httpError(409, r.reason === 'no_balance'
+                        ? `LIVE BUY refused: no balance is known for account ${record.account_id}`
+                        : `LIVE BUY refused: needs ${estimatedCost}, account ${record.account_id} has ${r.available} available after open orders`), false);
+                }
+                record.reserved = true;
+            }
         } catch (err) {
-            await releaseClaim(clientOrderId);
-            throw retrySafe(err, true);
+            await releaseAll(clientOrderId, record);
+            if (err.retrySafe === undefined) {
+                // Session missing (401) or Redis trouble: nothing reached the broker.
+                if (!err.statusCode) err.statusCode = 503;
+                retrySafe(err, true);
+            }
+            throw err;
         }
 
-        let brokerResult;
+        let result;
         try {
-            brokerResult = await placeOrders(access_token, brokerPayload);
+            result = await adapter.placeOrder(session, brokerBody);
         } catch (err) {
-            if (err.brokerOutcome === 'UNKNOWN') {
-                console.error(
-                    `CRITICAL: Upstox order outcome unknown for client_order_id ${clientOrderId} (broker tag ${brokerRef}). `
-                    + 'Not retried; check the Upstox order book for this tag.'
+            if (err.brokerOutcome === 'UNKNOWN' || !err.brokerOutcome) {
+                log.error(
+                    `CRITICAL: ${adapter.name} order outcome unknown for client_order_id ${clientOrderId} (broker ref ${brokerRef}). `
+                    + 'Not resent; the tracker looks it up by reference.'
                 );
-                await liveOrderGate.markUnknown(clientOrderId, { broker_ref: brokerRef }).catch((e) => {
-                    console.error(`Failed to mark order ${clientOrderId} UNKNOWN (it stays SUBMITTING):`, e.message || e);
-                });
+                const unknown = { ...record, state: LIVE_ORDER_STATES.UNKNOWN, reason: err.message || String(err) };
+                await Promise.all([
+                    liveOrderGate.save(clientOrderId, unknown),
+                    tracker.schedule(clientOrderId, 1000),
+                ]).catch((e) => log.error(`Failed to queue order ${clientOrderId} for resolution (the minute sweep picks it up):`, e.message || e));
+                journal.write(unknown);
+                if (!err.statusCode) err.statusCode = 504;
                 throw retrySafe(err, false);
             }
-            // REJECTED or NOT_SENT: the broker holds no order, so a retry is allowed.
-            await releaseClaim(clientOrderId);
+            // REJECTED or NOT_SENT: the broker holds no order.
+            if (err.authFailed && typeof adapter.invalidateSession === 'function') adapter.invalidateSession(record.user_id);
+            await releaseAll(clientOrderId, record);
+            if (err.brokerOutcome === 'REJECTED') {
+                journal.write({ ...record, state: LIVE_ORDER_STATES.REJECTED, reason: err.message, final_at: new Date().toISOString() });
+            }
             throw retrySafe(err, err.brokerOutcome === 'NOT_SENT');
         }
 
-        const brokerOrderIds = brokerResult.broker_order_ids || [];
-        await liveOrderGate.markAccepted(clientOrderId, { broker_ref: brokerRef, broker_order_ids: brokerOrderIds }).catch((e) => {
-            console.error(`Failed to mark order ${clientOrderId} ACCEPTED (it stays SUBMITTING, so duplicates are still refused):`, e.message || e);
-        });
-
-        // From here the broker holds the order and the gate says ACCEPTED, so a
-        // retry of this request is answered from the gate, never re-sent.
-        try {
-            return await finishAcceptedOrder(body, strategy_details, isBacktest, brokerRef, brokerOrderIds, brokerResult);
-        } catch (err) {
-            throw retrySafe(err, true);
-        }
-    }
-
-    async function finishAcceptedOrder(body, strategy_details, isBacktest, brokerRef, brokerOrderIds, brokerResult) {
-        const { recordTradeInLedger, getLiveAccountBalance, setAccountBalanceToRedis, resolveBalanceAfterLiveOrder } = deps;
-        const ledgerBody = ledgerBodyFor(body, strategy_details, brokerRef, brokerOrderIds);
-
-        let ledgerResponse = null;
-        try {
-            ledgerResponse = await recordTradeInLedger(ledgerBody);
-        } catch (err) {
-            console.error('CRITICAL: broker accepted the order but the ledger write failed after retries:', err.message || err);
-        }
-
-        const ledgerClosingBalance = closingBalanceOf(ledgerResponse);
-
-        let liveBalance = null;
-        try {
-            liveBalance = await getLiveAccountBalance(strategy_details.user_id);
-        } catch (err) {
-            console.error('Failed to fetch live account balance after order (keeping ledger balance):', err.message || err);
-        }
-
-        const { balanceToStore, balanceSource } = resolveBalanceAfterLiveOrder(ledgerClosingBalance, liveBalance);
-        if (balanceToStore !== null) {
-            await setAccountBalanceToRedis(strategy_details.account_id, balanceToStore, strategy_details.deployment_id, isBacktest);
-            if (balanceSource === 'ledger_kept_over_zero_live') {
-                console.warn(
-                    `Keeping ledger balance ${ledgerClosingBalance} for account ${strategy_details.account_id}; live availableMargin was ${liveBalance}`
-                );
-            }
-        }
-
-        return brokerResult;
+        const brokerOrderIds = result.broker_order_ids || [];
+        const accepted = { ...record, state: LIVE_ORDER_STATES.ACCEPTED, broker_order_ids: brokerOrderIds, accepted_at: new Date().toISOString() };
+        // If either write fails the record stays SUBMITTING: resends are still
+        // refused, and the minute sweep resolves it by broker reference.
+        await Promise.all([
+            liveOrderGate.save(clientOrderId, accepted),
+            tracker.schedule(clientOrderId, 500),
+        ]).catch((e) => log.error(`Failed to record acceptance of ${clientOrderId} (the minute sweep resolves it):`, e.message || e));
+        journal.write(accepted);
+        return { status: 'success', broker: adapter.id, broker_ref: brokerRef, data: { order_ids: brokerOrderIds } };
     }
 
     /** PAPER and BACKTEST orders: ledger only, never the external broker. */

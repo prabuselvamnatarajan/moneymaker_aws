@@ -1,8 +1,8 @@
 # Upstox Place Order V3: Payload Reference
 
 This is the body `placeorder` sends to Upstox when a LIVE deployment places an order.
-The code that builds it is `buildBrokerOrderPayload()` in
-`MicroServices/Orders/placeOrders/dependency.js`. Keep the two in step: if Upstox adds or
+The code that builds it is `buildUpstoxOrder()` in
+`MicroServices/Orders/placeOrders/brokers/upstox.js`. Keep the two in step: if Upstox adds or
 changes a field, update the table below and the allowlist in that function together.
 
 - **Source:** [Upstox Place Order V3](https://upstox.com/developer/api-documentation/v3/place-order)
@@ -52,8 +52,8 @@ Authorization: Bearer <access_token>
 ```
 
 - `data.order_ids` is an array with one id per slice.
-- `placeorder` stores `data.order_ids` on the ledger trade as `broker_order_ids`, with `broker` and `broker_ref`.
-- Outcomes (`placeOrders` in `dependency.js`): `status: "success"` = accepted; any 4XX = rejected (nothing placed); connection refused or DNS failure = not sent; a timeout (`BROKER_ORDER_TIMEOUT_MS`, default 3000), a reset, a 5XX or an unreadable body = **unknown**: the order may exist and is never resent.
+- `placeorder` keeps `data.order_ids` on the order record; the order tracker books the fills on the ledger trade as `broker_order_ids`, with `broker` and `broker_ref` (see `broker_adapters.md`).
+- Outcomes (`placeOrderResult` in `brokers/common.js`): `status: "success"` = accepted; any 4XX = rejected (nothing placed); connection refused or DNS failure = not sent; a timeout (`BROKER_ORDER_TIMEOUT_MS`, default 3000), a reset, a 5XX or an unreadable body = **unknown**: the order may exist and is never resent.
 - Upstox doesn't document an error body shape for 4XX responses.
 
 ## Things Upstox does not provide

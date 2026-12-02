@@ -80,16 +80,43 @@ export function resolveOrderLockKey(tag, deploymentId) {
     return deploymentId ? `pending_order:${deploymentId}:${tag}` : `pending_order:${tag}`;
 }
 
+export function resolveAccountReservedKey(account_id) {
+    return `account_reserved:${account_id}`;
+}
+
+/** Sum of a reservation hash's values (client_order_id -> amount). */
+export function sumReserved(values = []) {
+    return values.reduce((sum, v) => sum + (Number(v) || 0), 0);
+}
+
+/**
+ * Cash a strategy may size a new order from. For LIVE/PAPER accounts this is
+ * the balance minus cash the order gateway has reserved for LIVE orders sent
+ * to the broker but not yet booked (`account_reserved:<account_id>`), the same
+ * figure the gateway checks before it sends a BUY.
+ */
 async function getAccountBalanceFromRedis(account_id, deploymentId, isBacktest = false) {
     // Only namespace by deploymentId in BACKTEST mode to prevent cross-deployment balance collisions.
     // Live/paper deployments share a real brokerage account so they MUST read the account-level key.
     const redisKey = resolveAccountBalanceKey(account_id, deploymentId, isBacktest);
     await ensureRedisJson();
+    let balance = 0;
     try {
         const response = await redisJson.getJson(redisKey);
-        return (response && response.balance) || 0;
+        balance = (response && response.balance) || 0;
     } catch (error) {
         console.error(`Error fetching account balance for key ${redisKey} from Redis:`, error.message);
+        return 0;
+    }
+    if (isBacktest || !balance) return balance;
+    try {
+        const client = redisClientInstance && redisClientInstance.getClient();
+        if (!client || typeof client.hVals !== 'function') return balance;
+        const reserved = sumReserved(await client.hVals(resolveAccountReservedKey(account_id)));
+        return Math.max(0, balance - reserved);
+    } catch (error) {
+        // Sizing must not overspend: without the reservations, report nothing available.
+        console.error(`Error reading reservations for account ${account_id}; sizing from 0:`, error.message);
         return 0;
     }
 }

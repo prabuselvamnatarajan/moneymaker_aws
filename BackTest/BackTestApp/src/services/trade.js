@@ -119,6 +119,18 @@ export function stripBrokerExecutionFields(body = {}) {
   return copy;
 }
 
+/**
+ * Whether a trade must fit the ledger balance. Only plain BUYs do.
+ * - A forced flatten must not be blocked: covering a short that moved against
+ *   the account is exactly when the balance is short of the cover cost.
+ * - A broker fill (only the order gateway can set `broker`) is booked whatever
+ *   the ledger balance says: the broker already executed it, so refusing it
+ *   would only hide a real trade from the ledger.
+ */
+export function requiresBalanceCheck({ type_of_order, force_close, broker } = {}) {
+  return type_of_order === "BUY" && !force_close && !broker;
+}
+
 export function sanitizeTradePayload(tradePayload) {
   const payload = { ...tradePayload };
   delete payload.force_close;
@@ -223,7 +235,7 @@ const runCreateTrade = async (tradeData) => {
 
 
   try {
-    const { price, quantity, type_of_order, user_id, force_close, client_order_id } = tradeData;
+    const { price, quantity, type_of_order, user_id, client_order_id } = tradeData;
 
     if (!user_id) {
       throw new Error("user_id is required");
@@ -344,9 +356,7 @@ const runCreateTrade = async (tradeData) => {
 
     const opening_balance = account.current_balance;
 
-    // A forced flatten must not be blocked by this: covering a short that moved
-    // against the account is exactly when the balance is short of the cover cost.
-    if (type_of_order === "BUY" && !force_close && opening_balance < (tradeValue + commission)) {
+    if (requiresBalanceCheck(tradeData) && opening_balance < (tradeValue + commission)) {
       throw new Error("Insufficient balance for BUY order (including commission)");
     }
 

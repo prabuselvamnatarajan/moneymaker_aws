@@ -1,8 +1,6 @@
 import { Kafka } from 'kafkajs';
 import retry from 'async-retry';
-import { brokerRefFor } from './brokerRef.js';
 
-const base_url = 'https://api-hft.upstox.com/v3';
 
 // Use environment variables with fallback defaults
 const KAFKA_BROKERS = (process.env.KAFKA_BROKERS || 'localhost:9092').split(',');
@@ -15,7 +13,8 @@ const FUNDS_AND_MARGIN_API_URL = process.env.FUNDS_AND_MARGIN_API_URL || '/funds
 
 // Every outbound call on the order path has a hard deadline, so a stalled
 // broker or ledger can never hold the strategy's order lock indefinitely.
-const BROKER_ORDER_TIMEOUT_MS = Number(process.env.BROKER_ORDER_TIMEOUT_MS) || 3000;
+export const BROKER_ORDER_TIMEOUT_MS = Number(process.env.BROKER_ORDER_TIMEOUT_MS) || 3000;
+export const BROKER_READ_TIMEOUT_MS = Number(process.env.BROKER_READ_TIMEOUT_MS) || 3000;
 const LEDGER_TIMEOUT_MS = Number(process.env.LEDGER_TIMEOUT_MS) || 5000;
 const FUNDS_TIMEOUT_MS = Number(process.env.FUNDS_TIMEOUT_MS) || 2000;
 
@@ -118,32 +117,7 @@ function httpError(statusCode, message) {
     return err;
 }
 
-/**
- * What we know about a broker order after the call:
- * - REJECTED: the broker answered and refused it. Nothing was placed.
- * - NOT_SENT: the request never left this host (connection refused, DNS). Nothing was placed.
- * - UNKNOWN: the request may have reached the broker (timeout, reset, 5xx, unreadable body).
- *   The order may exist; it must not be sent again.
- */
-const BROKER_OUTCOMES = Object.freeze({ REJECTED: 'REJECTED', NOT_SENT: 'NOT_SENT', UNKNOWN: 'UNKNOWN' });
-const NOT_SENT_ERROR_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
-
-function brokerError(outcome, statusCode, message) {
-    const err = httpError(statusCode, message);
-    err.brokerOutcome = outcome;
-    return err;
-}
-
-function isTimeoutError(err) {
-    return err && (err.name === 'TimeoutError' || err.name === 'AbortError');
-}
-
-function networkErrorCode(err) {
-    return (err && (err.code || (err.cause && err.cause.code))) || null;
-}
-
 const DEPLOYMENT_MODES = ['LIVE', 'PAPER', 'BACKTEST'];
-const SUPPORTED_EXTERNAL_BROKERS = ['upstox'];
 
 /**
  * Decide where an order goes. Only a LIVE deployment on a LIVE account linked to
@@ -153,7 +127,7 @@ const SUPPORTED_EXTERNAL_BROKERS = ['upstox'];
  * internally, because the strategy believes it is trading real money.
  * `isTest` is deliberately ignored: strategy_mode is the single source of truth.
  */
-function resolveExecutionMode(strategyDetails) {
+function resolveExecutionMode(strategyDetails, supportedBrokers = []) {
     const strategy_details = strategyDetails || {};
     const mode = strategy_details.strategy_mode;
     if (!DEPLOYMENT_MODES.includes(mode)) {
@@ -168,97 +142,10 @@ function resolveExecutionMode(strategyDetails) {
     if (strategy_details.is_internal_broker !== false) {
         throw httpError(409, 'LIVE order refused: the account is not linked to an external broker');
     }
-    if (!SUPPORTED_EXTERNAL_BROKERS.includes(strategy_details.external_broker_id)) {
-        throw httpError(409, `LIVE order refused: broker ${JSON.stringify(strategy_details.external_broker_id || null)} is not supported yet (supported: ${SUPPORTED_EXTERNAL_BROKERS.join(', ')})`);
+    if (!supportedBrokers.includes(strategy_details.external_broker_id)) {
+        throw httpError(409, `LIVE order refused: broker ${JSON.stringify(strategy_details.external_broker_id || null)} is not supported (supported: ${supportedBrokers.join(', ')})`);
     }
     return { mode, isBacktest: false, shouldCallExternalBroker: true };
-}
-
-// ---------------------------------------------------------------------------
-// Upstox Place Order V3 payload. Only the documented fields are sent; see
-// system_flows/upstox_place_order_v3.md for the field reference.
-// ---------------------------------------------------------------------------
-const UPSTOX_PRODUCTS = ['I', 'D', 'MTF'];
-const UPSTOX_VALIDITIES = ['DAY', 'IOC'];
-const UPSTOX_ORDER_TYPES = ['MARKET', 'LIMIT', 'SL', 'SL-M'];
-const UPSTOX_TRANSACTION_TYPES = ['BUY', 'SELL'];
-const PRICED_ORDER_TYPES = ['LIMIT', 'SL'];
-const TRIGGERED_ORDER_TYPES = ['SL', 'SL-M'];
-
-function enumField(value, allowed, name) {
-    const normalized = typeof value === 'string' ? value.trim().toUpperCase() : value;
-    if (!allowed.includes(normalized)) {
-        throw httpError(400, `Invalid ${name} ${JSON.stringify(value)}; expected one of ${allowed.join(', ')}`);
-    }
-    return normalized;
-}
-
-function toBool(value) {
-    return value === true || value === 'true';
-}
-
-/**
- * Build the body for POST /v3/order/place from an order. Throws a 400 for any
- * value Upstox would reject, before the broker is called. Internal fields
- * (strategy_details, client_order_id, ltp, ...) are never sent.
- */
-function buildBrokerOrderPayload(order = {}) {
-    const order_type = enumField(order.order_type, UPSTOX_ORDER_TYPES, 'order_type');
-    const transaction_type = enumField(order.transaction_type, UPSTOX_TRANSACTION_TYPES, 'transaction_type');
-    const product = enumField(order.product, UPSTOX_PRODUCTS, 'product');
-    const validity = enumField(order.validity, UPSTOX_VALIDITIES, 'validity');
-
-    const quantity = Number(order.quantity);
-    if (!Number.isInteger(quantity) || quantity <= 0) {
-        throw httpError(400, `Invalid quantity ${JSON.stringify(order.quantity)}; expected a positive integer`);
-    }
-
-    const instrument_token = typeof order.instrument_token === 'string' ? order.instrument_token.trim() : '';
-    if (!instrument_token) {
-        throw httpError(400, 'instrument_token is required for a broker order');
-    }
-
-    let price = 0;
-    if (PRICED_ORDER_TYPES.includes(order_type)) {
-        price = Number(order.price);
-        if (!Number.isFinite(price) || price <= 0) {
-            throw httpError(400, `${order_type} orders need a positive price; got ${JSON.stringify(order.price)}`);
-        }
-    }
-
-    let trigger_price = 0;
-    if (TRIGGERED_ORDER_TYPES.includes(order_type)) {
-        trigger_price = Number(order.trigger_price);
-        if (!Number.isFinite(trigger_price) || trigger_price <= 0) {
-            throw httpError(400, `${order_type} orders need a positive trigger_price; got ${JSON.stringify(order.trigger_price)}`);
-        }
-    }
-
-    const disclosed_quantity = order.disclosed_quantity == null ? 0 : Number(order.disclosed_quantity);
-    if (!Number.isInteger(disclosed_quantity) || disclosed_quantity < 0 || disclosed_quantity > quantity) {
-        throw httpError(400, `Invalid disclosed_quantity ${JSON.stringify(order.disclosed_quantity)}; expected an integer from 0 to quantity`);
-    }
-
-    const payload = {
-        quantity,
-        product,
-        validity,
-        price,
-        instrument_token,
-        order_type,
-        transaction_type,
-        disclosed_quantity,
-        trigger_price,
-        is_amo: toBool(order.is_amo),
-        slice: toBool(order.slice),
-    };
-    // The broker reference, not the symbol, so an order with an unknown
-    // outcome can be found in the broker's order book by its tag.
-    const clientOrderId = getClientOrderId(order);
-    if (clientOrderId) {
-        payload.tag = brokerRefFor(String(clientOrderId));
-    }
-    return payload;
 }
 
 function isMissingPrice(price) {
@@ -287,55 +174,6 @@ function buildTradePayload(body) {
         ...(broker_ref ? { broker_ref } : {}),
         ...(Array.isArray(broker_order_ids) && broker_order_ids.length ? { broker_order_ids } : {}),
     };
-}
-
-/**
- * POST /v3/order/place, one attempt, with a hard timeout. Never retried here:
- * Upstox has no idempotency key, so a second attempt could place a second order.
- * Resolves with the broker body plus `broker_order_ids`; rejects with an error
- * carrying `brokerOutcome` (REJECTED, NOT_SENT or UNKNOWN) and a status code.
- */
-async function placeOrders(access_token, body, { timeoutMs = BROKER_ORDER_TIMEOUT_MS, fetchImpl = fetch } = {}) {
-    const url = `${base_url}/order/place`;
-    const headers = {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${access_token}`
-    };
-
-    let res;
-    try {
-        res = await fetchImpl(url, {
-            method: 'POST',
-            headers,
-            body,
-            signal: AbortSignal.timeout(timeoutMs),
-        });
-    } catch (err) {
-        const code = networkErrorCode(err);
-        if (!isTimeoutError(err) && NOT_SENT_ERROR_CODES.has(code)) {
-            throw brokerError(BROKER_OUTCOMES.NOT_SENT, 503, `Upstox unreachable (${code}); order not sent`);
-        }
-        const why = isTimeoutError(err) ? `no answer within ${timeoutMs} ms` : (err.message || String(err));
-        throw brokerError(BROKER_OUTCOMES.UNKNOWN, 504, `Upstox order outcome unknown: ${why}`);
-    }
-
-    let data = null;
-    try {
-        data = await res.json();
-    } catch {
-        data = null;
-    }
-    if (data && data.status === 'success') {
-        const ids = data.data && Array.isArray(data.data.order_ids) ? data.data.order_ids.map(String) : [];
-        return { ...data, broker_order_ids: ids };
-    }
-    const errorMsg = data && data.errors ? JSON.stringify(data.errors) : `HTTP ${res.status}`;
-    // A 4xx means the broker answered and did not take the order.
-    if (res.status >= 400 && res.status < 500) {
-        throw brokerError(BROKER_OUTCOMES.REJECTED, 422, `Upstox rejected the order: ${errorMsg}`);
-    }
-    throw brokerError(BROKER_OUTCOMES.UNKNOWN, 502, `Upstox order outcome unknown: ${errorMsg}`);
 }
 
 async function triggerBackTestApp(body) {
@@ -441,15 +279,12 @@ async function getLiveAccountBalance(userId) {
 
 
 export {
-  BROKER_OUTCOMES,
   resolveExecutionMode,
   getClientOrderId,
   recordTradeInLedger,
   connectProducer,
   disconnectProducer,
-  buildBrokerOrderPayload,
   buildTradePayload,
-  placeOrders,
   storeOrderDetails,
   triggerBackTestApp,
   getLiveAccountBalance

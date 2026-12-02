@@ -1,10 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api';
 import { Broker, ExternalBroker } from '../types';
-import {
-  getDefaultUpstoxCredentialRows,
-  getUpstoxOAuthStartUrl,
-} from '../utils/upstoxOAuth';
+import { getUpstoxOAuthStartUrl } from '../utils/upstoxOAuth';
+import { getDefaultCredentialRows, getKiteRedirectUrl, takeBrokerLoginResult } from '../utils/brokerConnect';
 import { 
   Globe, Plus, Loader2, Landmark, CheckCircle2, ShieldAlert, 
   Trash2, Save, ExternalLink, Key, Eye, EyeOff, RefreshCw, Info, Settings, X
@@ -88,6 +86,11 @@ export default function BrokersListView() {
   };
 
   useEffect(() => {
+    const loginResult = takeBrokerLoginResult();
+    if (loginResult) {
+      if (loginResult.ok) setSuccessMsg(`${loginResult.broker.toUpperCase()} connected for today. Sessions end at 6 AM IST.`);
+      else setError(`${loginResult.broker.toUpperCase()} login failed${loginResult.reason ? `: ${loginResult.reason}` : ''}`);
+    }
     fetchUserAndBrokers();
 
     const handleBrokerUpdated = () => {
@@ -123,27 +126,12 @@ export default function BrokersListView() {
     const firstPlatform = externalBrokerIds[0]?.external_broker_id || 'upstox';
     setSelectedPlatform(firstPlatform);
     
-    // Auto-populate default key-value pairs if platform is upstox
-    if (firstPlatform === 'upstox') {
-      setCredentialRows(getDefaultUpstoxCredentialRows());
-    } else {
-      setCredentialRows([
-        { key: 'client_id', value: '', isSecret: false },
-        { key: 'client_secret', value: '', isSecret: true },
-      ]);
-    }
+    setCredentialRows(getDefaultCredentialRows(firstPlatform));
   };
 
   const handlePlatformChange = (platform: string) => {
     setSelectedPlatform(platform);
-    if (platform === 'upstox') {
-      setCredentialRows(getDefaultUpstoxCredentialRows());
-    } else {
-      setCredentialRows([
-        { key: 'client_id', value: '', isSecret: false },
-        { key: 'client_secret', value: '', isSecret: true },
-      ]);
-    }
+    setCredentialRows(getDefaultCredentialRows(platform));
   };
 
   const handleAddCredentialRow = () => {
@@ -285,6 +273,39 @@ export default function BrokersListView() {
       setTimeout(() => setSuccessMsg(null), 3000);
     } catch (err: any) {
       setError(err.message || 'Failed to delete system API gateway');
+    }
+  };
+
+  const [connecting, setConnecting] = useState(false);
+  const [growwTotp, setGrowwTotp] = useState('');
+
+  const handleKiteLogin = async () => {
+    if (!selectedBroker) return;
+    setConnecting(true);
+    setError(null);
+    try {
+      const { url } = await api.brokers.kiteLoginUrl(selectedBroker._id);
+      window.location.href = url;
+    } catch (err: any) {
+      setError(err.message || 'Could not start the Kite login');
+      setConnecting(false);
+    }
+  };
+
+  const handleGrowwConnect = async () => {
+    if (!selectedBroker) return;
+    setConnecting(true);
+    setError(null);
+    try {
+      await api.brokers.growwConnect(selectedBroker._id, growwTotp.trim() || undefined);
+      setGrowwTotp('');
+      setSuccessMsg('Groww connected for today. Sessions end at 6 AM IST.');
+      setTimeout(() => setSuccessMsg(null), 4000);
+      await fetchUserAndBrokers(true);
+    } catch (err: any) {
+      setError(err.message || 'Could not connect Groww');
+    } finally {
+      setConnecting(false);
     }
   };
 
@@ -753,6 +774,72 @@ export default function BrokersListView() {
                         </a>
                       )}
                     </div>
+                    );
+                  })()}
+
+                  {/* Daily session for Zerodha and Groww */}
+                  {!isCreating && selectedBroker && (selectedPlatform === 'zerodha' || selectedPlatform === 'groww') && (() => {
+                    const isZerodha = selectedPlatform === 'zerodha';
+                    const saved = selectedBroker.credentials || {};
+                    const missing = isZerodha
+                      ? !saved.api_key || !saved.api_secret
+                      : !saved.api_key || (!saved.totp_secret && !saved.api_secret && !growwTotp.trim());
+                    const brokerLabel = isZerodha ? 'Zerodha' : 'Groww';
+                    return (
+                      <div className="p-4 bg-slate-950 border border-slate-850 rounded-xl space-y-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <h4 className="text-xs font-bold text-slate-200">Daily {brokerLabel} session</h4>
+                            <p className="text-[10px] text-slate-500 mt-0.5 leading-normal">
+                              {isZerodha
+                                ? 'Sign in on Kite once each trading day. The session ends at 6 AM IST.'
+                                : 'With a saved totp_secret the session renews itself every morning; otherwise connect once each trading day.'}
+                            </p>
+                          </div>
+                          <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded flex items-center gap-1 ${getAuthStatusClasses(getBrokerAuthStatus(selectedBroker))}`}>
+                            {getAuthStatusLabel(getBrokerAuthStatus(selectedBroker))}
+                          </span>
+                        </div>
+
+                        {isZerodha && (
+                          <div className="p-3 bg-slate-900 border border-slate-800 rounded-lg text-[10px] text-slate-400 leading-normal space-y-1">
+                            <p>Set this redirect URL on your Kite Connect app:</p>
+                            <p className="font-mono text-slate-300 break-all">{getKiteRedirectUrl()}</p>
+                            <p>Kite only accepts API orders from a registered static IP; register the platform's outbound IP on the app too.</p>
+                          </div>
+                        )}
+
+                        {!isZerodha && !saved.totp_secret && (
+                          <label className="block text-[10px] text-slate-400 space-y-1">
+                            <span>6-digit TOTP code from your authenticator (optional if api_secret is saved)</span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
+                              maxLength={6}
+                              value={growwTotp}
+                              onChange={(e) => setGrowwTotp(e.target.value.replace(/\D/g, ''))}
+                              className="w-32 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-700"
+                            />
+                          </label>
+                        )}
+
+                        {missing && (
+                          <p className="text-[10px] text-amber-300 leading-normal">
+                            Save {isZerodha ? 'api_key and api_secret' : 'api_key and totp_secret (or api_secret)'} above first.
+                          </p>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={missing || connecting}
+                          onClick={isZerodha ? handleKiteLogin : handleGrowwConnect}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-850 hover:bg-slate-800 text-indigo-400 hover:text-indigo-300 font-bold font-mono tracking-wide rounded-lg text-[10px] border border-indigo-900/65 transition-colors cursor-pointer shadow-md disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          {connecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
+                          {isZerodha ? 'Log in with Kite' : 'Connect Groww'}
+                        </button>
+                      </div>
                     );
                   })()}
 

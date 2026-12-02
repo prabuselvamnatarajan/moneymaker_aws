@@ -95,6 +95,11 @@ export interface Broker {
     client_id?: string;
     client_secret?: string;
     redirect_uri?: string;
+    /** Zerodha (Kite Connect) and Groww */
+    api_key?: string;
+    api_secret?: string;
+    /** Groww: lets the platform renew the session every morning */
+    totp_secret?: string;
   };
   access_token?: string;
   token_status?: 'valid' | 'expired' | 'missing';

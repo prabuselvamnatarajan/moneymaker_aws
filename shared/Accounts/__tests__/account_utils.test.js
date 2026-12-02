@@ -9,6 +9,8 @@ import {
     releaseOrderLockWithClient,
     RELEASE_ORDER_LOCK_SCRIPT,
     ORDER_LOCK_TTL_SECONDS,
+    resolveAccountReservedKey,
+    sumReserved,
 } from '../account_utils.js';
 
 describe('shared/Accounts account_utils logic & key resolution', () => {
@@ -95,5 +97,16 @@ describe('shared/Accounts order lock tokens', () => {
 
     it('the lock outlasts a placeorder request', () => {
         assert.ok(ORDER_LOCK_TTL_SECONDS >= 30);
+    });
+});
+
+describe('shared/Accounts reservations', () => {
+    it('reads the order gateway reservation hash for the account', () => {
+        assert.equal(resolveAccountReservedKey('acc1'), 'account_reserved:acc1');
+    });
+
+    it('sums reserved amounts and ignores junk values', () => {
+        assert.equal(sumReserved(['1000', '250.5', 'x']), 1250.5);
+        assert.equal(sumReserved([]), 0);
     });
 });
