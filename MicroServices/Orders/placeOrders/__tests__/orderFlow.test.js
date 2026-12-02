@@ -1,119 +1,146 @@
-import { describe, it, beforeEach, afterEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createOrderFlow } from '../orderFlow.js';
-import { buildBrokerOrderPayload } from '../dependency.js';
-import { resolveBalanceAfterLiveOrder } from '../resolveBalanceAfterLiveOrder.js';
+import { createOrderFlow, isEntryBuy } from '../orderFlow.js';
+import { liveOrderKey } from '../liveOrderGate.js';
+import { brokerRefFor } from '../brokerRef.js';
+import { setupFlow, fakeAdapter, brokerFailure, liveBody as body, liveSd as sd } from './helpers.js';
 
-const delay = (ms, value, fail) => new Promise((res, rej) => setTimeout(() => (fail ? rej(fail) : res(value)), ms));
+const accepted = (ids = ['B1']) => () => ({ broker_order_ids: ids });
+const stored = (redis, id = body.client_order_id) => JSON.parse(redis.data.get(liveOrderKey(id)));
 
-function makeDeps({ broker, ledger, live = async () => 1000 } = {}) {
-    const log = [];
-    const deps = {
-        getAccessTokenFromRedis: async () => 'token',
-        buildBrokerOrderPayload,
-        resolveBalanceAfterLiveOrder,
-        placeOrders: async () => { log.push('broker:start'); const r = await broker(); log.push('broker:end'); return r; },
-        recordTradeInLedger: async () => { log.push('ledger:start'); const r = await ledger(); log.push('ledger:end'); return r; },
-        getLiveAccountBalance: async () => { log.push('live'); return live(); },
-        setAccountBalanceToRedis: async (acc, bal) => { log.push(`balance:${bal}`); },
-    };
-    return { deps, log };
-}
-
-const body = {
-    client_order_id: 'c1', transaction_type: 'BUY', order_type: 'MARKET', price: 100, ltp: 100, quantity: 1,
-    product: 'D', validity: 'DAY', instrument_token: 'NSE_EQ|INE002A01018', tag: 'RELIANCE',
-};
-const sd = { user_id: 'u1', account_id: 'a1', deployment_id: 'd1' };
-
-describe('orderFlow live broker orders', () => {
-    let errors;
-    let realError;
-    beforeEach(() => { errors = []; realError = console.error; console.error = (...a) => errors.push(a.join(' ')); });
-    afterEach(() => { console.error = realError; });
-
-    it('TC-PO-022: broker success with ledger failure still returns success and uses live balance', async () => {
-        const { deps, log } = makeDeps({
-            broker: () => delay(5, { status: 'success' }),
-            ledger: () => delay(5, null, new Error('mongo down')),
-            live: async () => 750,
-        });
-        const result = await createOrderFlow(deps).handleLiveBrokerOrder(body, sd, false);
-        assert.deepEqual(result, { status: 'success' });
-        assert.ok(errors.some(e => e.includes('ledger write failed')));
-        assert.equal(log.at(-1), 'balance:750');
+describe('orderFlow: LIVE orders are answered on broker acceptance', () => {
+    it('TC-PO-022: accepted orders answer success with the broker ids and write no ledger trade yet', async () => {
+        const adapter = fakeAdapter('upstox', { place: accepted(['B1', 'B2']) });
+        const { flow, redis, ledger, deps } = setupFlow({ adapters: [adapter] });
+        const res = await flow.handleLiveBrokerOrder(body, sd);
+        assert.deepEqual(res, { status: 'success', broker: 'upstox', broker_ref: brokerRefFor(body.client_order_id), data: { order_ids: ['B1', 'B2'] } });
+        assert.equal(ledger.length, 0, 'the tracker books the fills, not the request');
+        const rec = stored(redis);
+        assert.equal(rec.state, 'ACCEPTED');
+        assert.deepEqual(rec.broker_order_ids, ['B1', 'B2']);
+        assert.equal(rec.reserved, true);
+        assert.equal(rec.ledger_body.client_order_id, body.client_order_id);
+        assert.ok(deps.tracker.scheduled.has(body.client_order_id));
     });
 
-    it('TC-PO-023: never writes the ledger or the balance when the broker rejects', async () => {
-        const { deps, log } = makeDeps({
-            broker: () => delay(5, null, new Error('rejected')),
-            ledger: () => delay(5, { data: { closing_balance: 900 } }),
-        });
-        await assert.rejects(createOrderFlow(deps).handleLiveBrokerOrder(body, sd, false), /rejected/);
-        assert.ok(!log.includes('ledger:start'));
-        assert.ok(!log.some(l => l.startsWith('balance:')));
+    it('TC-PO-023: a rejection releases the reservation and the id and writes nothing', async () => {
+        const adapter = fakeAdapter('upstox', { place: () => { throw brokerFailure('REJECTED', 422); } });
+        const { flow, redis, ledger, deps, journal } = setupFlow({ adapters: [adapter] });
+        await assert.rejects(flow.handleLiveBrokerOrder(body, sd), (e) => e.statusCode === 422 && e.retrySafe === false);
+        assert.equal(redis.data.has(liveOrderKey(body.client_order_id)), false);
+        assert.equal(deps.reservations.held.size, 0);
+        assert.equal(ledger.length, 0);
+        assert.equal(journal.at(-1).state, 'REJECTED');
     });
 
-    it('TC-PO-024: writes the ledger only after the broker accepts, then stores the balance', async () => {
-        const { deps, log } = makeDeps({
-            broker: () => delay(5, { status: 'success' }),
-            ledger: () => delay(5, { data: { closing_balance: 900 } }),
-            live: async () => 900,
-        });
-        await createOrderFlow(deps).handleLiveBrokerOrder(body, sd, false);
-        assert.deepEqual(log.slice(0, 4), ['broker:start', 'broker:end', 'ledger:start', 'ledger:end']);
-        assert.equal(log.at(-1), 'balance:900');
+    it('TC-PO-024: routes by the account broker; unsupported brokers are refused with 409', async () => {
+        const upstox = fakeAdapter('upstox', { place: accepted(['U1']) });
+        const zerodha = fakeAdapter('zerodha', { place: accepted(['Z1']) });
+        const { flow } = setupFlow({ adapters: [upstox, zerodha] });
+        const res = await flow.handleLiveBrokerOrder(body, { ...sd, external_broker_id: 'zerodha' });
+        assert.equal(res.broker, 'zerodha');
+        assert.equal(zerodha.calls.place.length, 1);
+        assert.equal(upstox.calls.place.length, 0);
+        await assert.rejects(flow.handleLiveBrokerOrder({ ...body, client_order_id: 'x2' }, { ...sd, external_broker_id: 'angel' }), (e) => e.statusCode === 409);
     });
 
-    it('TC-PO-041: there is no parallel mode, even if ORDER_LEDGER_MODE=parallel is set', async (t) => {
-        const prev = process.env.ORDER_LEDGER_MODE;
-        process.env.ORDER_LEDGER_MODE = 'parallel';
-        t.after(() => { if (prev === undefined) delete process.env.ORDER_LEDGER_MODE; else process.env.ORDER_LEDGER_MODE = prev; });
-        const { deps, log } = makeDeps({
-            broker: () => delay(20, null, new Error('rejected')),
-            ledger: () => delay(1, { data: { closing_balance: 900 } }),
-        });
-        await assert.rejects(createOrderFlow(deps).handleLiveBrokerOrder(body, sd, false), /rejected/);
-        assert.ok(!log.includes('ledger:start'), 'ledger must not start before the broker answers');
-    });
-
-    it('TC-PO-042: sends the allowlisted Upstox payload, not the raw order', async () => {
-        let sent;
-        const { deps } = makeDeps({ broker: () => delay(1, { status: 'success' }), ledger: () => delay(1, { data: { closing_balance: 1 } }) });
-        deps.placeOrders = async (_token, payload) => { sent = JSON.parse(payload); return { status: 'success' }; };
-        await createOrderFlow(deps).handleLiveBrokerOrder({ ...body, strategy_details: sd }, sd, false);
-        assert.equal('strategy_details' in sent, false);
-        assert.equal('client_order_id' in sent, false);
-        assert.equal('ltp' in sent, false);
-        assert.equal(sent.price, 0);
-        assert.equal(sent.instrument_token, 'NSE_EQ|INE002A01018');
-    });
-
-    it('TC-PO-043: an invalid broker payload is rejected before the token lookup or broker call', async () => {
-        const { deps, log } = makeDeps({ broker: () => delay(1, { status: 'success' }), ledger: () => delay(1, {}) });
-        let tokenLookups = 0;
-        deps.getAccessTokenFromRedis = async () => { tokenLookups++; return 'token'; };
+    it('TC-PO-041: an entry BUY is refused when the account cannot cover it after open orders', async () => {
+        const adapter = fakeAdapter('upstox', { place: accepted() });
+        const { flow } = setupFlow({ adapters: [adapter], balances: { a1: 1500 } });
+        await flow.handleLiveBrokerOrder(body, sd); // reserves 1000
         await assert.rejects(
-            createOrderFlow(deps).handleLiveBrokerOrder({ ...body, product: 'CNC' }, sd, false),
-            (err) => err.statusCode === 400
+            flow.handleLiveBrokerOrder({ ...body, client_order_id: 'second' }, sd),
+            (e) => e.statusCode === 409 && /500 available/.test(e.message) && e.retrySafe === false
         );
-        assert.equal(tokenLookups, 0);
-        assert.equal(log.length, 0);
+        assert.equal(adapter.calls.place.length, 1);
+    });
+
+    it('TC-PO-042: exits and forced flattens never reserve cash', async () => {
+        const adapter = fakeAdapter('upstox', { place: accepted() });
+        const { flow, deps } = setupFlow({ adapters: [adapter], balances: { a1: 0 } });
+        await flow.handleLiveBrokerOrder({ ...body, transaction_type: 'SELL' }, sd);
+        await flow.handleLiveBrokerOrder({ ...body, client_order_id: 'cover', force_close: true }, sd);
+        assert.equal(adapter.calls.place.length, 2);
+        assert.equal(deps.reservations.held.size, 0);
+        assert.equal(isEntryBuy({ transaction_type: 'buy' }), true);
+        assert.equal(isEntryBuy({ transaction_type: 'BUY', strategy_details: { force_close: true } }), false);
+    });
+
+    it('TC-PO-043: an invalid order is refused before anything is held or the broker is called', async () => {
+        let sessions = 0;
+        const adapter = fakeAdapter('upstox', { place: accepted(), session: async () => { sessions++; return {}; } });
+        const { flow, redis } = setupFlow({ adapters: [adapter] });
+        await assert.rejects(flow.handleLiveBrokerOrder({ ...body, product: 'CNC' }, sd), (e) => e.statusCode === 400);
+        assert.equal(sessions, 0);
+        assert.equal(redis.data.size, 0);
+    });
+
+    it('TC-PO-062: a frozen account refuses entries (423) but still sends exits', async () => {
+        const adapter = fakeAdapter('upstox', { place: accepted() });
+        const { flow, deps, redis } = setupFlow({ adapters: [adapter] });
+        await deps.entryFreeze.freeze('a1', 'partial fill');
+        await assert.rejects(flow.handleLiveBrokerOrder(body, sd), (e) => e.statusCode === 423 && /partial fill/.test(e.message));
+        assert.equal(redis.data.has(liveOrderKey(body.client_order_id)), false, 'the id is released');
+        await flow.handleLiveBrokerOrder({ ...body, client_order_id: 'exit1', transaction_type: 'SELL' }, sd);
+        assert.equal(adapter.calls.place.length, 1);
+    });
+
+    it('TC-PO-063: the rate limit refuses with 429 before the broker, keyed by broker and user', async () => {
+        const keys = [];
+        const adapter = fakeAdapter('zerodha', { place: accepted() });
+        const { flow, deps } = setupFlow({ adapters: [adapter], rateAllowed: (k, n) => { keys.push([k, n]); return false; } });
+        await assert.rejects(flow.handleLiveBrokerOrder(body, { ...sd, external_broker_id: 'zerodha' }), (e) => e.statusCode === 429 && e.retrySafe === true);
+        assert.deepEqual(keys, [['zerodha:u1', 7]]);
+        assert.equal(adapter.calls.place.length, 0);
+        assert.equal(deps.reservations.held.size, 0);
+    });
+
+    it('TC-PO-064: a BUY without any price or ltp is refused (the reservation cannot be sized)', async () => {
+        const { flow } = setupFlow({ adapters: [fakeAdapter('upstox', { place: accepted() })] });
+        await assert.rejects(flow.handleLiveBrokerOrder({ ...body, price: 0, ltp: 0 }, sd), (e) => e.statusCode === 400);
+    });
+
+    it('TC-PO-065: an auth rejection drops the cached session', async () => {
+        const adapter = fakeAdapter('groww', { place: () => { throw brokerFailure('REJECTED', 401, { authFailed: true }); } });
+        const { flow } = setupFlow({ adapters: [adapter] });
+        await assert.rejects(flow.handleLiveBrokerOrder(body, { ...sd, external_broker_id: 'groww' }), (e) => e.statusCode === 401);
+        assert.equal(adapter.calls.invalidated, 1);
+    });
+
+    it('TC-PO-066: the record keeps the segment the adapter built for (Groww looks orders up by segment)', async () => {
+        const adapter = fakeAdapter('groww', { place: accepted() });
+        const { flow, redis } = setupFlow({ adapters: [adapter] });
+        await flow.handleLiveBrokerOrder({ ...body, segment: 'FNO' }, { ...sd, external_broker_id: 'groww' });
+        assert.equal(stored(redis).segment, 'FNO');
     });
 });
 
 describe('orderFlow internal (PAPER / BACKTEST) orders', () => {
+    const deps = (ledger) => {
+        const log = [];
+        return {
+            log,
+            deps: {
+                recordTradeInLedger: async () => { log.push('ledger'); return ledger(); },
+                setAccountBalanceToRedis: async (_a, bal) => { log.push(`balance:${bal}`); },
+            },
+        };
+    };
+
     it('TC-PO-044: PAPER orders write the ledger and balance and never call the broker', async () => {
-        const { deps, log } = makeDeps({ broker: () => { throw new Error('broker must not be called'); }, ledger: () => delay(1, { data: { closing_balance: 500 } }) });
-        const msg = await createOrderFlow(deps).handleInternalOrder(body, sd, false);
+        const { deps: d, log } = deps(async () => ({ data: { closing_balance: 500 } }));
+        const msg = await createOrderFlow(d).handleInternalOrder(body, sd, false);
         assert.match(msg, /Paper Mode/);
-        assert.deepEqual(log, ['ledger:start', 'ledger:end', 'balance:500']);
+        assert.deepEqual(log, ['ledger', 'balance:500']);
     });
 
-    it('TC-PO-045: BACKTEST orders are reported as backtest and never call the broker', async () => {
-        const { deps, log } = makeDeps({ broker: () => { throw new Error('broker must not be called'); }, ledger: () => delay(1, { data: { closing_balance: 400 } }) });
-        const msg = await createOrderFlow(deps).handleInternalOrder(body, sd, true);
-        assert.match(msg, /Backtest Mode/);
-        assert.ok(!log.includes('broker:start'));
+    it('TC-PO-045: BACKTEST orders are reported as backtest', async () => {
+        const { deps: d } = deps(async () => ({ data: { closing_balance: 400 } }));
+        assert.match(await createOrderFlow(d).handleInternalOrder(body, sd, true), /Backtest Mode/);
+    });
+
+    it('TC-PO-055: ledger-only failures are retry-safe', async () => {
+        const { deps: d } = deps(async () => { throw new Error('backtestapp down'); });
+        await assert.rejects(createOrderFlow(d).handleInternalOrder(body, sd, false), (e) => e.retrySafe === true);
     });
 });

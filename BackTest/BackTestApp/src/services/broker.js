@@ -1,5 +1,6 @@
 import { createClient } from "redis";
 import Broker from "../models/broker.js";
+import { assertBrokerPlatformChangeAllowed } from "./brokerLink.js";
 import {
   getUpstoxRedisKey,
   getUpstoxTokenStatus,
@@ -282,7 +283,10 @@ export const updateBroker = async (brokerId, userId, isAdmin, updateData) => {
   }
   
   if (updateData.name !== undefined) broker.name = updateData.name;
-  if (updateData.external_broker_id !== undefined) broker.external_broker_id = updateData.external_broker_id;
+  if (updateData.external_broker_id !== undefined && updateData.external_broker_id !== broker.external_broker_id) {
+    await assertBrokerPlatformChangeAllowed(broker._id);
+    broker.external_broker_id = updateData.external_broker_id;
+  }
   if (updateData.credentials !== undefined) {
     const platform = updateData.external_broker_id || broker.external_broker_id;
     if (platform === "upstox") {

@@ -65,3 +65,39 @@ export const deleteBrokerController = async (req, res, next) => {
     next(err);
   }
 };
+
+const BROKER_LOGIN_RETURN_URL = process.env.BROKER_LOGIN_RETURN_URL || "/";
+
+export const kiteLoginUrlController = async (req, res, next) => {
+  try {
+    const { createKiteLoginUrl } = await import("../services/brokerLogin.js");
+    const url = await createKiteLoginUrl(req.params.id, req.auth.userId);
+    res.status(200).json({ url });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/** Public: Kite redirects the browser here after the user signs in. */
+export const kiteCallbackController = async (req, res) => {
+  const back = (params) => `${BROKER_LOGIN_RETURN_URL}${BROKER_LOGIN_RETURN_URL.includes("?") ? "&" : "?"}${new URLSearchParams(params)}`;
+  try {
+    const { completeKiteLogin } = await import("../services/brokerLogin.js");
+    await completeKiteLogin(req.query);
+    res.redirect(back({ broker: "zerodha", broker_login: "connected" }));
+  } catch (err) {
+    console.error("[Broker Login] Kite callback failed:", err.message);
+    res.redirect(back({ broker: "zerodha", broker_login: "failed", reason: String(err.message || "error").slice(0, 200) }));
+  }
+};
+
+export const growwConnectController = async (req, res, next) => {
+  try {
+    const { connectGroww } = await import("../services/brokerLogin.js");
+    const totp = typeof req.body?.totp === "string" ? req.body.totp.trim() : undefined;
+    const result = await connectGroww(req.params.id, req.auth.userId, { totp });
+    res.status(200).json({ message: "Groww connected", data: result });
+  } catch (err) {
+    next(err);
+  }
+};

@@ -9,32 +9,96 @@ app.use(express.json());
 
 import {
     storeOrderDetails,
-    placeOrders,
     recordTradeInLedger,
     getLiveAccountBalance,
-    buildBrokerOrderPayload,
     resolveExecutionMode,
+    getClientOrderId,
     connectProducer,
     disconnectProducer,
+    BROKER_ORDER_TIMEOUT_MS,
+    BROKER_READ_TIMEOUT_MS,
 } from './dependency.js';
 import { getAccessTokenFromRedis } from './redis_utils/AuthoriseUpstoxClient.js';
 import { setAccountBalanceToRedis } from './redis_utils/account_utils.js';
 import { resolveBalanceAfterLiveOrder } from './resolveBalanceAfterLiveOrder.js';
 import { isMissingRequiredOrderFields, isMissingClientOrderId } from './orderValidation.js';
-import { createOrderFlow } from './orderFlow.js';
+import { createOrderFlow, closingBalanceOf } from './orderFlow.js';
+import { createLiveOrderGate } from './liveOrderGate.js';
+import { getRedisClient, closeRedisClient } from './redisClient.js';
+import { createBrokerRegistry } from './brokers/registry.js';
+import { createUpstoxAdapter } from './brokers/upstox.js';
+import { createZerodhaAdapter } from './brokers/zerodha.js';
+import { createGrowwAdapter } from './brokers/groww.js';
+import { createSessionStore } from './brokers/sessions.js';
+import { createInstrumentLookup } from './brokers/instruments.js';
+import { createReservations } from './reservations.js';
+import { createRateLimiter } from './rateLimiter.js';
+import { createEntryFreeze } from './entryFreeze.js';
+import { createJournal } from './journal.js';
+import { createOrderTracker } from './orderTracker.js';
+import { createReconciler } from './reconciler.js';
+import { startMaintenance } from './maintenance.js';
+
+const timeouts = { orderTimeoutMs: BROKER_ORDER_TIMEOUT_MS, readTimeoutMs: BROKER_READ_TIMEOUT_MS };
+const sessions = createSessionStore(getRedisClient);
+const lookupInstrument = createInstrumentLookup(getRedisClient);
+
+/** Every broker the gateway can route LIVE orders to, by the account broker's external_broker_id. */
+export const registry = createBrokerRegistry([
+    createUpstoxAdapter({ getAccessTokenFromRedis, getAvailableMargin: getLiveAccountBalance, ...timeouts }),
+    createZerodhaAdapter({ sessions, lookupInstrument, ...timeouts }),
+    createGrowwAdapter({ sessions, lookupInstrument, ...timeouts }),
+]);
+
+const liveOrderGate = createLiveOrderGate(getRedisClient);
+const reservations = createReservations(getRedisClient);
+const entryFreeze = createEntryFreeze(getRedisClient);
+const journal = createJournal();
+
+/** After a fill is booked: store the broker's available cash, or the ledger's if the broker reads 0. */
+async function refreshBalance(rec, adapter, session, ledgerResponse) {
+    let live = null;
+    try {
+        live = await adapter.getAvailableMargin(session, rec.user_id);
+    } catch (err) {
+        console.error(`Failed to read ${rec.broker} funds after order ${rec.client_order_id} (keeping the ledger balance):`, err.message || err);
+    }
+    const { balanceToStore } = resolveBalanceAfterLiveOrder(closingBalanceOf(ledgerResponse), live);
+    if (balanceToStore !== null) {
+        await setAccountBalanceToRedis(rec.account_id, balanceToStore, rec.deployment_id, false);
+    }
+}
+
+const tracker = createOrderTracker({
+    getRedisClient, gate: liveOrderGate, registry, reservations, recordTradeInLedger, refreshBalance, journal, freeze: entryFreeze,
+});
+const reconciler = createReconciler({ getRedisClient, gate: liveOrderGate, tracker, registry, freeze: entryFreeze });
 
 const { handleLiveBrokerOrder, handleInternalOrder } = createOrderFlow({
-    getAccessTokenFromRedis,
-    placeOrders,
+    registry,
+    liveOrderGate,
+    getClientOrderId,
+    rateLimiter: createRateLimiter(getRedisClient),
+    reservations,
+    entryFreeze,
+    tracker,
+    journal,
     recordTradeInLedger,
-    getLiveAccountBalance,
     setAccountBalanceToRedis,
-    buildBrokerOrderPayload,
-    resolveBalanceAfterLiveOrder,
 });
+
+/**
+ * Tells the strategy whether resending the same order is safe. Only true when
+ * the broker was certainly not reached, or for ledger-only orders. A resend
+ * after the broker accepted is answered from the gate, never sent twice.
+ */
+export const RETRY_SAFE_HEADER = 'X-Order-Retry-Safe';
 
 app.post('/', async (req, res) => {
     const body = req.body;
+    // Broker execution details are set by this service after the broker
+    // accepts, never taken from the caller.
+    delete body.broker_execution;
     const strategy_details = body.strategy_details || {};
 
     if (isMissingRequiredOrderFields(body)) {
@@ -54,9 +118,9 @@ app.post('/', async (req, res) => {
 
         // Throws 400/409 for an unknown mode or a LIVE order on an account that
         // cannot reach a supported broker. PAPER/BACKTEST never reach the broker.
-        const { shouldCallExternalBroker, isBacktest } = resolveExecutionMode(strategy_details);
+        const { shouldCallExternalBroker, isBacktest } = resolveExecutionMode(strategy_details, registry.ids());
         const result = shouldCallExternalBroker
-            ? await handleLiveBrokerOrder(body, strategy_details, isBacktest)
+            ? await handleLiveBrokerOrder(body, strategy_details)
             : await handleInternalOrder(body, strategy_details, isBacktest);
 
         res.send(result);
@@ -66,18 +130,21 @@ app.post('/', async (req, res) => {
     } catch (e) {
         console.error(e);
         const status = e.statusCode || 500;
+        res.set(RETRY_SAFE_HEADER, e.retrySafe === true ? 'true' : 'false');
         res.status(status).send(e.message || 'Internal Server Error');
     }
 });
 
 if (process.env.NODE_ENV !== 'test') {
     connectProducer();
+    const maintenance = startMaintenance({ getRedisClient, tracker, reconciler });
     const server = app.listen(port, () => {
         console.log(`Server is running on port ${port}`);
     });
     const shutdown = () => {
+        maintenance.stop();
         server.close(() => {
-            disconnectProducer().finally(() => process.exit(0));
+            Promise.allSettled([disconnectProducer(), closeRedisClient()]).finally(() => process.exit(0));
         });
     };
     process.on('SIGTERM', shutdown);

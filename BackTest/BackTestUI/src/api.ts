@@ -1030,6 +1030,25 @@ export const api = {
       });
       return handleResponse<{ message: string }>(res);
     },
+
+    /** Kite login page for this Zerodha broker (one-time link, valid 10 minutes). */
+    async kiteLoginUrl(id: string) {
+      const res = await fetch(`${BASE_URL}/brokers/${id}/kite/login-url`, {
+        method: 'GET',
+        headers: getHeaders(),
+      });
+      return handleResponse<{ url: string }>(res);
+    },
+
+    /** Create today's Groww session (TOTP from the saved secret, or the code typed in). */
+    async growwConnect(id: string, totp?: string) {
+      const res = await fetch(`${BASE_URL}/brokers/${id}/groww/connect`, {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify(totp ? { totp } : {}),
+      });
+      return handleResponse<{ message: string; data: { expires_at: string } }>(res);
+    },
   },
 
   externalBrokers: {
