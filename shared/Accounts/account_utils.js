@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -151,23 +152,53 @@ async function setShortQuantityWithTagToRedis(tag, quantity, deploymentId) {
     }
 }
 
-async function acquireOrderLockInRedis(tag, deploymentId, ttlSeconds = 10) {
+/**
+ * Per deployment+symbol order lock. Each holder gets its own random token and
+ * only the holder can release it (compare-and-delete in Lua), so a holder whose
+ * lock expired can never delete the next holder's lock. The TTL outlasts the
+ * whole placeorder request (broker 3 s, ledger up to ~16 s with retries, funds 2 s).
+ */
+export const ORDER_LOCK_TTL_SECONDS = Number(process.env.ORDER_LOCK_TTL_SECONDS) || 60;
+/** Returned when the lock could not be checked and the caller chose to go ahead (non-LIVE). */
+export const UNGUARDED_LOCK_TOKEN = 'unguarded';
+export const RELEASE_ORDER_LOCK_SCRIPT =
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+export async function acquireOrderLockWithClient(client, redisKey, ttlSeconds, token = randomUUID()) {
+    const res = await client.set(redisKey, token, { NX: true, EX: ttlSeconds });
+    return res !== null ? token : null;
+}
+
+export async function releaseOrderLockWithClient(client, redisKey, token) {
+    return client.eval(RELEASE_ORDER_LOCK_SCRIPT, { keys: [redisKey], arguments: [String(token)] });
+}
+
+/**
+ * Returns the lock token, or null when the lock is held elsewhere.
+ * When Redis cannot be reached: failClosed (LIVE orders) returns null so no
+ * order goes out unguarded; otherwise UNGUARDED_LOCK_TOKEN, as before.
+ */
+async function acquireOrderLockInRedis(tag, deploymentId, ttlSeconds = ORDER_LOCK_TTL_SECONDS, { failClosed = false } = {}) {
     const redisKey = resolveOrderLockKey(tag, deploymentId);
+    const unavailable = failClosed ? null : UNGUARDED_LOCK_TOKEN;
     try {
         const clientInst = await getRedisClientInstance();
-        if (!clientInst) return true;
+        if (!clientInst) return unavailable;
         await clientInst.connect();
         const client = clientInst.getClient();
-        if (!client) return true;
-        const res = await client.set(redisKey, '1', { NX: true, EX: ttlSeconds });
-        return res !== null;
+        if (!client) return unavailable;
+        return await acquireOrderLockWithClient(client, redisKey, ttlSeconds);
     } catch (error) {
-        console.error(`Error acquiring order lock for tag ${tag} in Redis (key: ${redisKey}):`, error.message);
-        return true;
+        console.error(
+            `Error acquiring order lock for tag ${tag} in Redis (key: ${redisKey}); ${failClosed ? 'refusing the order' : 'continuing unguarded'}:`,
+            error.message
+        );
+        return unavailable;
     }
 }
 
-async function releaseOrderLockInRedis(tag, deploymentId) {
+async function releaseOrderLockInRedis(tag, deploymentId, token) {
+    if (!token || token === UNGUARDED_LOCK_TOKEN || token === true) return;
     const redisKey = resolveOrderLockKey(tag, deploymentId);
     try {
         const clientInst = await getRedisClientInstance();
@@ -175,10 +206,10 @@ async function releaseOrderLockInRedis(tag, deploymentId) {
         await clientInst.connect();
         const client = clientInst.getClient();
         if (client) {
-            await client.del(redisKey);
+            await releaseOrderLockWithClient(client, redisKey, token);
         }
     } catch (error) {
-        console.error(`Error releasing order lock for tag ${tag} in Redis (key: ${redisKey}):`, error.message);
+        console.error(`Error releasing order lock for tag ${tag} in Redis (key: ${redisKey}); it expires in at most ${ORDER_LOCK_TTL_SECONDS} s:`, error.message);
     }
 }
 

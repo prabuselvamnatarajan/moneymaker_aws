@@ -7,6 +7,7 @@ import {
     getClientOrderId,
     recordTradeInLedger,
 } from '../dependency.js';
+import { brokerRefFor } from '../brokerRef.js';
 
 describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (Real Codebase)', () => {
 
@@ -116,7 +117,7 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
         assert.deepEqual(payload, {
             quantity: 75, product: 'D', validity: 'DAY', price: 0, instrument_token: 'NSE_FO|43919',
             order_type: 'MARKET', transaction_type: 'BUY', disclosed_quantity: 0, trigger_price: 0,
-            is_amo: false, slice: true, tag: 'NIFTY24DEC24000CE',
+            is_amo: false, slice: true, tag: brokerRefFor('dep1_NIFTY_BUY_1700000000000'),
         });
     });
 
@@ -175,9 +176,11 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
         assert.equal(market.trigger_price, 0);
     });
 
-    it('TC-PO-038: an empty tag is omitted', () => {
-        assert.equal('tag' in buildBrokerOrderPayload({ ...strategyOrder, tag: '' }), false);
-        assert.equal('tag' in buildBrokerOrderPayload({ ...strategyOrder, tag: undefined }), false);
+    it('TC-PO-038: the Upstox tag is the broker reference from client_order_id, not the symbol tag', () => {
+        assert.equal(buildBrokerOrderPayload(strategyOrder).tag, brokerRefFor(strategyOrder.client_order_id));
+        assert.equal(buildBrokerOrderPayload({ ...strategyOrder, tag: '' }).tag, brokerRefFor(strategyOrder.client_order_id));
+        const { client_order_id: _omit, ...withoutId } = strategyOrder;
+        assert.equal('tag' in buildBrokerOrderPayload(withoutId), false);
     });
 
     it('TC-PO-013: falls back to the tick LTP for MARKET order when recording trade in BackTestApp', () => {

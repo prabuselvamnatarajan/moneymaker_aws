@@ -14,6 +14,7 @@ import {
     getLiveAccountBalance,
     buildBrokerOrderPayload,
     resolveExecutionMode,
+    getClientOrderId,
     connectProducer,
     disconnectProducer,
 } from './dependency.js';
@@ -22,6 +23,8 @@ import { setAccountBalanceToRedis } from './redis_utils/account_utils.js';
 import { resolveBalanceAfterLiveOrder } from './resolveBalanceAfterLiveOrder.js';
 import { isMissingRequiredOrderFields, isMissingClientOrderId } from './orderValidation.js';
 import { createOrderFlow } from './orderFlow.js';
+import { createLiveOrderGate } from './liveOrderGate.js';
+import { getRedisClient, closeRedisClient } from './redisClient.js';
 
 const { handleLiveBrokerOrder, handleInternalOrder } = createOrderFlow({
     getAccessTokenFromRedis,
@@ -31,10 +34,22 @@ const { handleLiveBrokerOrder, handleInternalOrder } = createOrderFlow({
     setAccountBalanceToRedis,
     buildBrokerOrderPayload,
     resolveBalanceAfterLiveOrder,
+    liveOrderGate: createLiveOrderGate(getRedisClient),
+    getClientOrderId,
 });
+
+/**
+ * Tells the strategy whether resending the same order is safe. Only true when
+ * the broker was certainly not reached, or after it accepted (the gate then
+ * answers the resend without a second broker call), or for ledger-only orders.
+ */
+export const RETRY_SAFE_HEADER = 'X-Order-Retry-Safe';
 
 app.post('/', async (req, res) => {
     const body = req.body;
+    // Broker execution details are set by this service after the broker
+    // accepts, never taken from the caller.
+    delete body.broker_execution;
     const strategy_details = body.strategy_details || {};
 
     if (isMissingRequiredOrderFields(body)) {
@@ -66,6 +81,7 @@ app.post('/', async (req, res) => {
     } catch (e) {
         console.error(e);
         const status = e.statusCode || 500;
+        res.set(RETRY_SAFE_HEADER, e.retrySafe === true ? 'true' : 'false');
         res.status(status).send(e.message || 'Internal Server Error');
     }
 });
@@ -77,7 +93,7 @@ if (process.env.NODE_ENV !== 'test') {
     });
     const shutdown = () => {
         server.close(() => {
-            disconnectProducer().finally(() => process.exit(0));
+            Promise.allSettled([disconnectProducer(), closeRedisClient()]).finally(() => process.exit(0));
         });
     };
     process.on('SIGTERM', shutdown);

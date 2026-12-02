@@ -1,14 +1,18 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createOrderFlow } from '../orderFlow.js';
-import { buildBrokerOrderPayload } from '../dependency.js';
+import { buildBrokerOrderPayload, getClientOrderId } from '../dependency.js';
+import { createLiveOrderGate } from '../liveOrderGate.js';
+import { createFakeRedis } from './fakeRedis.js';
 import { resolveBalanceAfterLiveOrder } from '../resolveBalanceAfterLiveOrder.js';
 
 const delay = (ms, value, fail) => new Promise((res, rej) => setTimeout(() => (fail ? rej(fail) : res(value)), ms));
 
-function makeDeps({ broker, ledger, live = async () => 1000 } = {}) {
+function makeDeps({ broker, ledger, live = async () => 1000, redis = createFakeRedis() } = {}) {
     const log = [];
     const deps = {
+        liveOrderGate: createLiveOrderGate(async () => redis),
+        getClientOrderId,
         getAccessTokenFromRedis: async () => 'token',
         buildBrokerOrderPayload,
         resolveBalanceAfterLiveOrder,
@@ -17,7 +21,7 @@ function makeDeps({ broker, ledger, live = async () => 1000 } = {}) {
         getLiveAccountBalance: async () => { log.push('live'); return live(); },
         setAccountBalanceToRedis: async (acc, bal) => { log.push(`balance:${bal}`); },
     };
-    return { deps, log };
+    return { deps, log, redis };
 }
 
 const body = {

@@ -108,6 +108,17 @@ export function isTickAllowed(tickTimeMs, closeTimeMs, strategyMode) {
   return true;
 }
 
+export const BROKER_EXECUTION_FIELDS = ["broker", "broker_ref", "broker_order_ids"];
+
+/** Copy of a trade request without the fields only the order gateway may set. */
+export function stripBrokerExecutionFields(body = {}) {
+  const copy = { ...body };
+  for (const field of BROKER_EXECUTION_FIELDS) {
+    delete copy[field];
+  }
+  return copy;
+}
+
 export function sanitizeTradePayload(tradePayload) {
   const payload = { ...tradePayload };
   delete payload.force_close;

@@ -82,4 +82,19 @@ describe('MSB Order Lock & Concurrent Tick Integration Test', () => {
         downState = await strategy.executeStrategy(downState, candle({ high: 102, low: 101, ltp: 102 }), SYMBOL, strategyDetails());
         assert.equal(store.orders.length, 1, 'Order should be placed after lock release');
     });
+
+    it('asks for a fail-closed lock for LIVE deployments only', async () => {
+        const live = strategyDetails({ strategy_mode: 'LIVE', isTest: false });
+        let state = await strategy.executeStrategy(null, candle({ high: 100, low: 99, ltp: 100 }), SYMBOL, live);
+        state = await strategy.executeStrategy(state, candle({ high: 101, low: 100, ltp: 101 }), SYMBOL, live);
+        assert.equal(store.orders.length, 1);
+        assert.deepEqual(store.lockOptions.at(-1), { failClosed: true });
+
+        resetStore({ balance: 100000, bought: {} });
+        const paper = strategyDetails({ strategy_mode: 'PAPER', isTest: false });
+        let paperState = await strategy.executeStrategy(null, candle({ high: 100, low: 99, ltp: 100 }), SYMBOL, paper);
+        paperState = await strategy.executeStrategy(paperState, candle({ high: 101, low: 100, ltp: 101 }), SYMBOL, paper);
+        assert.equal(store.orders.length, 1);
+        assert.deepEqual(store.lockOptions.at(-1), { failClosed: false });
+    });
 });

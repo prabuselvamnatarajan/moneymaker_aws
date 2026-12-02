@@ -1,5 +1,6 @@
 import { Kafka } from 'kafkajs';
 import retry from 'async-retry';
+import { brokerRefFor } from './brokerRef.js';
 
 const base_url = 'https://api-hft.upstox.com/v3';
 
@@ -11,6 +12,12 @@ const BACKTEST_APP_URL = process.env.BACKTEST_APP_URL || '/backtestapp';
 const BACKTEST_TRADE_URL = process.env.BACKTEST_TRADE_URL || '/api/trades';
 const BACKTEST_SERVICE_TOKEN = process.env.BACKTEST_SERVICE_TOKEN;
 const FUNDS_AND_MARGIN_API_URL = process.env.FUNDS_AND_MARGIN_API_URL || '/funds_and_margin';
+
+// Every outbound call on the order path has a hard deadline, so a stalled
+// broker or ledger can never hold the strategy's order lock indefinitely.
+const BROKER_ORDER_TIMEOUT_MS = Number(process.env.BROKER_ORDER_TIMEOUT_MS) || 3000;
+const LEDGER_TIMEOUT_MS = Number(process.env.LEDGER_TIMEOUT_MS) || 5000;
+const FUNDS_TIMEOUT_MS = Number(process.env.FUNDS_TIMEOUT_MS) || 2000;
 
 const kafka = new Kafka({
     clientId: 'stock-app',
@@ -109,6 +116,30 @@ function httpError(statusCode, message) {
     const err = new Error(message);
     err.statusCode = statusCode;
     return err;
+}
+
+/**
+ * What we know about a broker order after the call:
+ * - REJECTED: the broker answered and refused it. Nothing was placed.
+ * - NOT_SENT: the request never left this host (connection refused, DNS). Nothing was placed.
+ * - UNKNOWN: the request may have reached the broker (timeout, reset, 5xx, unreadable body).
+ *   The order may exist; it must not be sent again.
+ */
+const BROKER_OUTCOMES = Object.freeze({ REJECTED: 'REJECTED', NOT_SENT: 'NOT_SENT', UNKNOWN: 'UNKNOWN' });
+const NOT_SENT_ERROR_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+
+function brokerError(outcome, statusCode, message) {
+    const err = httpError(statusCode, message);
+    err.brokerOutcome = outcome;
+    return err;
+}
+
+function isTimeoutError(err) {
+    return err && (err.name === 'TimeoutError' || err.name === 'AbortError');
+}
+
+function networkErrorCode(err) {
+    return (err && (err.code || (err.cause && err.cause.code))) || null;
 }
 
 const DEPLOYMENT_MODES = ['LIVE', 'PAPER', 'BACKTEST'];
@@ -221,8 +252,11 @@ function buildBrokerOrderPayload(order = {}) {
         is_amo: toBool(order.is_amo),
         slice: toBool(order.slice),
     };
-    if (typeof order.tag === 'string' && order.tag.trim()) {
-        payload.tag = order.tag.trim();
+    // The broker reference, not the symbol, so an order with an unknown
+    // outcome can be found in the broker's order book by its tag.
+    const clientOrderId = getClientOrderId(order);
+    if (clientOrderId) {
+        payload.tag = brokerRefFor(String(clientOrderId));
     }
     return payload;
 }
@@ -242,16 +276,26 @@ function buildTradePayload(body) {
         price = body.ltp;
     }
     const clientOrderId = getClientOrderId(body);
+    const { broker, broker_ref, broker_order_ids } = body.broker_execution || {};
     return {
         type_of_order: body.transaction_type,
         price,
         quantity: body.quantity,
         ...strategy_details,
         ...(clientOrderId ? { client_order_id: clientOrderId } : {}),
+        ...(broker ? { broker } : {}),
+        ...(broker_ref ? { broker_ref } : {}),
+        ...(Array.isArray(broker_order_ids) && broker_order_ids.length ? { broker_order_ids } : {}),
     };
 }
 
-async function placeOrders(access_token, body) {
+/**
+ * POST /v3/order/place, one attempt, with a hard timeout. Never retried here:
+ * Upstox has no idempotency key, so a second attempt could place a second order.
+ * Resolves with the broker body plus `broker_order_ids`; rejects with an error
+ * carrying `brokerOutcome` (REJECTED, NOT_SENT or UNKNOWN) and a status code.
+ */
+async function placeOrders(access_token, body, { timeoutMs = BROKER_ORDER_TIMEOUT_MS, fetchImpl = fetch } = {}) {
     const url = `${base_url}/order/place`;
     const headers = {
         'Accept': 'application/json',
@@ -259,24 +303,39 @@ async function placeOrders(access_token, body) {
         'Authorization': `Bearer ${access_token}`
     };
 
-    console.log('In API Call Body:', body);
+    let res;
     try {
-        const res = await fetch(url, {
+        res = await fetchImpl(url, {
             method: 'POST',
-            headers: headers,
+            headers,
             body,
+            signal: AbortSignal.timeout(timeoutMs),
         });
-        const data = await res.json();
-        console.log('Response from Upstox:', data);
-        if (data.status !== 'success') {
-            const errorMsg = data.errors ? JSON.stringify(data.errors) : 'Unknown broker error';
-            throw new Error(`Upstox order placement failed: ${errorMsg}`);
-        }
-        return data;
     } catch (err) {
-        console.error('Error placing order to Upstox:', err.message);
-        throw err;
+        const code = networkErrorCode(err);
+        if (!isTimeoutError(err) && NOT_SENT_ERROR_CODES.has(code)) {
+            throw brokerError(BROKER_OUTCOMES.NOT_SENT, 503, `Upstox unreachable (${code}); order not sent`);
+        }
+        const why = isTimeoutError(err) ? `no answer within ${timeoutMs} ms` : (err.message || String(err));
+        throw brokerError(BROKER_OUTCOMES.UNKNOWN, 504, `Upstox order outcome unknown: ${why}`);
     }
+
+    let data = null;
+    try {
+        data = await res.json();
+    } catch {
+        data = null;
+    }
+    if (data && data.status === 'success') {
+        const ids = data.data && Array.isArray(data.data.order_ids) ? data.data.order_ids.map(String) : [];
+        return { ...data, broker_order_ids: ids };
+    }
+    const errorMsg = data && data.errors ? JSON.stringify(data.errors) : `HTTP ${res.status}`;
+    // A 4xx means the broker answered and did not take the order.
+    if (res.status >= 400 && res.status < 500) {
+        throw brokerError(BROKER_OUTCOMES.REJECTED, 422, `Upstox rejected the order: ${errorMsg}`);
+    }
+    throw brokerError(BROKER_OUTCOMES.UNKNOWN, 502, `Upstox order outcome unknown: ${errorMsg}`);
 }
 
 async function triggerBackTestApp(body) {
@@ -302,6 +361,7 @@ async function triggerBackTestApp(body) {
             method: 'POST',
             headers,
             body: JSON.stringify(testAPIBody),
+            signal: AbortSignal.timeout(LEDGER_TIMEOUT_MS),
         });
         let data;
         try {
@@ -368,6 +428,7 @@ async function getLiveAccountBalance(userId) {
             headers: {
                 'Content-Type': 'application/json',
             },
+            signal: AbortSignal.timeout(FUNDS_TIMEOUT_MS),
         });
         const { data } = await response.json();
         console.log('Live Account Balance Response:', data);
@@ -380,6 +441,7 @@ async function getLiveAccountBalance(userId) {
 
 
 export {
+  BROKER_OUTCOMES,
   resolveExecutionMode,
   getClientOrderId,
   recordTradeInLedger,
