@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { authenticator } from "otplib";
 import Broker from "../models/broker.js";
 import { getSharedRedisClient } from "../utils/sharedRedis.js";
+import { readCredential } from "./brokerSetup.js";
 
 /**
  * Daily logins for brokers whose sessions the order gateway reads from Redis
@@ -49,12 +50,12 @@ export function growwApprovalChecksum(apiSecret, timestamp) {
   return crypto.createHash("sha256").update(`${apiSecret}${timestamp}`).digest("hex");
 }
 
+/** Stored credential (Zerodha and Groww secrets are encrypted at rest). */
 function cred(broker, key) {
-  const v = broker.credentials && broker.credentials[key];
-  return typeof v === "string" ? v.trim() : "";
+  return readCredential(broker, key);
 }
 
-async function readyRedis() {
+export async function readyRedis() {
   const client = getSharedRedisClient();
   if (!client) throw httpError(503, "Redis is not configured (REDIS_URL)");
   for (let i = 0; i < 40 && !client.isReady; i++) {

@@ -22,6 +22,7 @@ import SymbolsListView from './components/SymbolsListView';
 import UserProfileView from './components/UserProfileView';
 import LoginView from './components/LoginView';
 import BrokersListView from './components/BrokersListView';
+import BrokerLoginReminder from './components/BrokerLoginReminder';
 import StrategyTemplatesView from './components/StrategyTemplatesView';
 import DeploymentAnalysisView from './components/DeploymentAnalysisView';
 import LiveCandlestickView from './components/LiveCandlestickView';
@@ -1027,6 +1028,9 @@ export default function App() {
         </header>
 
         <main id="main-content-scroll" className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 space-y-6">
+          {activeScreen !== 'brokers-list' && (
+            <BrokerLoginReminder onOpenBrokers={() => setActiveScreen('brokers-list')} />
+          )}
           {renderActiveScreen()}
         </main>
       </div>

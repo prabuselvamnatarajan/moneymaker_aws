@@ -99,6 +99,22 @@ An instrument missing from today's list is refused (409), never guessed.
 
 Unchanged payload (`upstox_place_order_v3.md`); the token still comes from the Upstox OAuth flow. Reads: `GET /v2/order/details`, `GET /v2/order/retrieve-all`, funds via the FundsAndMargin service.
 
+## Connecting a broker (Brokers page)
+
+**Connect a broker** opens a four-step wizard: pick Upstox, Zerodha or Groww (only those an admin enabled under API Gateways), follow the console steps with a copyable redirect URL and static IP, paste the keys (checked as you type), then log in and run **Test connection**. "Custom setup" keeps the old key/value form.
+
+| Endpoint (BackTestApp, JWT) | What |
+| --- | --- |
+| `GET /api/brokers/setup-info` | fields, console link, redirect path per broker, and `BROKER_STATIC_IPS` |
+| `GET /api/brokers/status` | the user's brokers with today's session: `valid`, `expiring`, `expired`, `missing`, `unknown`; `needs_login` when a LIVE account trades through it and the session is missing or expired |
+| `POST /api/brokers/:id/test` | funds call with today's session (Kite `/user/margins/equity`, Groww `/margins/detail/user`, Upstox `get-funds-and-margin`); places no order; returns available cash |
+
+The app shows a banner on every screen when `needs_login` is true, with a button to the Brokers page.
+
+**Secrets never reach the browser.** Broker responses blank every secret field and the access token, and list saved secrets in `secrets_set` (plus `connected`, `token_status`, and for Zerodha/Groww `session`). A blank secret on update keeps the stored value. Zerodha and Groww secrets (`api_secret`, Groww `api_key`, `totp_secret`) are AES-256-GCM encrypted at rest with `BROKER_CREDENTIALS_KEY` (32 bytes, base64 or hex; stored as `enc:v1:...`). Without the key they are stored plain and a warning is logged. Upstox secrets stay plain because UpstoxLogin reads them from Mongo. Losing or changing the key means users re-enter their keys.
+
+Set `BROKER_STATIC_IPS` (configmap `common-env`) to the NAT gateway EIP and `BROKER_CREDENTIALS_KEY` (secret `moneymaker-secrets`, e.g. `openssl rand -base64 32`) before going live; both are optional in the manifest.
+
 ## Still to verify with live accounts
 
 - Groww: which margin field is "available cash" (`clear_cash` assumed) and the token response field (`token` assumed; `access_token` and `payload.token` also accepted).

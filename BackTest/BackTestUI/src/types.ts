@@ -101,9 +101,66 @@ export interface Broker {
     /** Groww: lets the platform renew the session every morning */
     totp_secret?: string;
   };
+  /** Always blank from the server: tokens never reach the browser. */
   access_token?: string;
   token_status?: 'valid' | 'expired' | 'missing';
+  /** Secret credential keys that are saved (their values are never sent to the browser). */
+  secrets_set?: string[];
+  /** A broker access token is stored. */
+  connected?: boolean;
+  /** Zerodha / Groww: today's session from the order gateway's store. */
+  session?: BrokerSession;
   created_at: string;
+}
+
+export type BrokerSessionState = 'valid' | 'expiring' | 'expired' | 'missing' | 'unknown';
+
+export interface BrokerSession {
+  state: BrokerSessionState;
+  expires_at: string | null;
+  auto_renew: boolean;
+}
+
+export interface BrokerSetupField {
+  key: string;
+  label: string;
+  secret: boolean;
+  required: boolean;
+  pattern?: string;
+  pattern_hint?: string;
+}
+
+export interface BrokerPlatformSetup {
+  id: 'upstox' | 'zerodha' | 'groww';
+  label: string;
+  console_url: string;
+  login: 'oauth' | 'kite_redirect' | 'groww_token';
+  redirect_path: string | null;
+  static_ip: boolean;
+  session_note: string;
+  steps: string[];
+  fields: BrokerSetupField[];
+}
+
+export interface BrokerSetupInfo {
+  static_ips: string[];
+  platforms: BrokerPlatformSetup[];
+}
+
+export interface BrokerStatusItem extends BrokerSession {
+  broker_id: string;
+  name: string;
+  platform: string;
+  live_accounts: number;
+  needs_login: boolean;
+}
+
+export interface BrokerTestResult {
+  ok: boolean;
+  message: string;
+  step?: 'login' | 'network' | 'broker';
+  status?: number;
+  available_cash?: number | null;
 }
 
 export interface ExternalBroker {
