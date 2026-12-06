@@ -16,3 +16,12 @@ export function isMissingClientOrderId(body = {}) {
     const id = body.client_order_id || (body.strategy_details && body.strategy_details.client_order_id);
     return typeof id !== 'string' || id.trim() === '';
 }
+
+/**
+ * Only MARKET orders are supported for now, in every mode, so PAPER and
+ * BACKTEST results match what LIVE can do. A missing order_type is MARKET.
+ */
+export function isUnsupportedOrderType(body = {}) {
+    const t = body.order_type;
+    return !(t == null || t === '' || String(t).trim().toUpperCase() === 'MARKET');
+}

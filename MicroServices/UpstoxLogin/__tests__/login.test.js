@@ -9,6 +9,7 @@ import {
     formatBrokerUpdate,
     isDummyCredential,
 } from '../login.js';
+import { loginReturnUrl } from '../loginReturn.js';
 
 describe('MicroServices/UpstoxLogin Unit & Security Tests (Real Codebase)', () => {
     const originalEnv = { ...process.env };
@@ -391,5 +392,17 @@ describe('UpstoxLogin - Credential Validation & Security', () => {
             assert.equal(parts[0], adminUserId);
             assert.equal(parts[1], targetBrokerId);
         });
+    });
+});
+
+describe('Upstox login return page', () => {
+    it('TC-UPX-040: success sends the browser to the Brokers page with the result', () => {
+        assert.equal(loginReturnUrl({ ok: true }, '/backtest-ui/'), '/backtest-ui/?broker=upstox&broker_login=connected');
+    });
+
+    it('TC-UPX-041: failure carries a short reason; an existing query is kept', () => {
+        const url = loginReturnUrl({ ok: false, reason: 'x'.repeat(300) }, '/app/?tab=1');
+        assert.ok(url.startsWith('/app/?tab=1&broker=upstox&broker_login=failed&reason='));
+        assert.equal(new URL(url, 'https://h').searchParams.get('reason').length, 200);
     });
 });

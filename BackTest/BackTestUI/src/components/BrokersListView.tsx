@@ -1,16 +1,34 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api';
 import { Broker, ExternalBroker } from '../types';
+import { getUpstoxOAuthStartUrl } from '../utils/upstoxOAuth';
 import {
-  getDefaultUpstoxCredentialRows,
-  getUpstoxOAuthStartUrl,
-} from '../utils/upstoxOAuth';
+  getDefaultCredentialRows, getKiteRedirectUrl, authStatusOf, formatCash,
+  brokerLoginFromMessage, brokerLoginResultText, BrokerLoginResult,
+} from '../utils/brokerConnect';
+import ConnectBrokerWizard from './ConnectBrokerWizard';
+import type { BrokerTestResult } from '../types';
 import { 
   Globe, Plus, Loader2, Landmark, CheckCircle2, ShieldAlert, 
-  Trash2, Save, ExternalLink, Key, Eye, EyeOff, RefreshCw, Info, Settings, X
+  Trash2, Save, ExternalLink, Key, Eye, EyeOff, RefreshCw, Info, Settings, X, Plug
 } from 'lucide-react';
 
-export default function BrokersListView() {
+type CredentialRowValue = { key: string; value: string; isSecret?: boolean; saved?: boolean };
+
+const looksSecret = (key: string) => /secret|token|password|totp|key/i.test(key);
+
+/** Rows for the edit form. Secrets come back blank from the server; `saved` says one is stored. */
+function credentialRowsOf(broker: Broker): CredentialRowValue[] {
+  const saved = broker.secrets_set || [];
+  return Object.entries(broker.credentials || {}).map(([key, value]) => ({
+    key,
+    value: value == null ? '' : String(value),
+    isSecret: saved.includes(key) || looksSecret(key),
+    saved: saved.includes(key),
+  }));
+}
+
+export default function BrokersListView({ loginResult = null }: { loginResult?: BrokerLoginResult | null } = {}) {
   const [brokers, setBrokers] = useState<Broker[]>([]);
   const [externalBrokerIds, setExternalBrokerIds] = useState<ExternalBroker[]>([]);
   const [loading, setLoading] = useState(true);
@@ -29,7 +47,10 @@ export default function BrokersListView() {
   // Form Fields for Broker
   const [brokerName, setBrokerName] = useState('');
   const [selectedPlatform, setSelectedPlatform] = useState('upstox');
-  const [credentialRows, setCredentialRows] = useState<{ key: string; value: string; isSecret?: boolean }[]>([]);
+  const [credentialRows, setCredentialRows] = useState<CredentialRowValue[]>([]);
+  const [showWizard, setShowWizard] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<BrokerTestResult | null>(null);
 
   // Admin Section State for ExternalBrokerIds
   const [newExtBrokerId, setNewExtBrokerId] = useState('');
@@ -68,12 +89,7 @@ export default function BrokersListView() {
           // And also update fields to match
           setBrokerName(updated.name);
           setSelectedPlatform(updated.external_broker_id || 'upstox');
-          const pairs = Object.entries(updated.credentials || {}).map(([key, value]) => ({
-            key,
-            value: String(value),
-            isSecret: key.toLowerCase().includes('secret') || key.toLowerCase().includes('token') || key.toLowerCase().includes('key')
-          }));
-          setCredentialRows(pairs);
+          setCredentialRows(credentialRowsOf(updated));
         }
       }
 
@@ -88,7 +104,27 @@ export default function BrokersListView() {
   };
 
   useEffect(() => {
+    const showLoginResult = (r: BrokerLoginResult) => {
+      if (r.ok) {
+        setError(null);
+        setSuccessMsg(brokerLoginResultText(r));
+        setTimeout(() => setSuccessMsg(null), 6000);
+      } else {
+        setError(brokerLoginResultText(r));
+      }
+    };
+    if (loginResult) showLoginResult(loginResult);
     fetchUserAndBrokers();
+
+    // A login tab opened from here (Upstox) reports back and closes itself.
+    const handleLoginMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      const r = brokerLoginFromMessage(e.data);
+      if (!r) return;
+      showLoginResult(r);
+      window.dispatchEvent(new Event('broker-updated'));
+    };
+    window.addEventListener('message', handleLoginMessage);
 
     const handleBrokerUpdated = () => {
       console.log('[BrokersListView] Received broker-updated window event, refreshing list silently...');
@@ -98,6 +134,7 @@ export default function BrokersListView() {
     window.addEventListener('broker-updated', handleBrokerUpdated);
     return () => {
       window.removeEventListener('broker-updated', handleBrokerUpdated);
+      window.removeEventListener('message', handleLoginMessage);
     };
   }, []);
 
@@ -107,13 +144,8 @@ export default function BrokersListView() {
     setBrokerName(broker.name);
     setSelectedPlatform(broker.external_broker_id || 'upstox');
     
-    // Convert object credentials into key-value rows
-    const pairs = Object.entries(broker.credentials || {}).map(([key, value]) => ({
-      key,
-      value: String(value),
-      isSecret: key.toLowerCase().includes('secret') || key.toLowerCase().includes('token') || key.toLowerCase().includes('key')
-    }));
-    setCredentialRows(pairs);
+    setTestResult(null);
+    setCredentialRows(credentialRowsOf(broker));
   };
 
   const handleStartCreate = () => {
@@ -123,27 +155,12 @@ export default function BrokersListView() {
     const firstPlatform = externalBrokerIds[0]?.external_broker_id || 'upstox';
     setSelectedPlatform(firstPlatform);
     
-    // Auto-populate default key-value pairs if platform is upstox
-    if (firstPlatform === 'upstox') {
-      setCredentialRows(getDefaultUpstoxCredentialRows());
-    } else {
-      setCredentialRows([
-        { key: 'client_id', value: '', isSecret: false },
-        { key: 'client_secret', value: '', isSecret: true },
-      ]);
-    }
+    setCredentialRows(getDefaultCredentialRows(firstPlatform));
   };
 
   const handlePlatformChange = (platform: string) => {
     setSelectedPlatform(platform);
-    if (platform === 'upstox') {
-      setCredentialRows(getDefaultUpstoxCredentialRows());
-    } else {
-      setCredentialRows([
-        { key: 'client_id', value: '', isSecret: false },
-        { key: 'client_secret', value: '', isSecret: true },
-      ]);
-    }
+    setCredentialRows(getDefaultCredentialRows(platform));
   };
 
   const handleAddCredentialRow = () => {
@@ -183,9 +200,10 @@ export default function BrokersListView() {
       setSuccessMsg(null);
 
       // Convert rows back to object
+      // A blank saved secret is left out, so the stored value is kept.
       const credentialsObj: Record<string, string> = {};
       credentialRows.forEach(row => {
-        if (row.key.trim()) {
+        if (row.key.trim() && !(row.saved && !row.value.trim())) {
           credentialsObj[row.key.trim()] = row.value.trim();
         }
       });
@@ -288,16 +306,59 @@ export default function BrokersListView() {
     }
   };
 
+  const [connecting, setConnecting] = useState(false);
+  const [growwTotp, setGrowwTotp] = useState('');
+
+  const handleKiteLogin = async () => {
+    if (!selectedBroker) return;
+    setConnecting(true);
+    setError(null);
+    try {
+      const { url } = await api.brokers.kiteLoginUrl(selectedBroker._id);
+      window.location.href = url;
+    } catch (err: any) {
+      setError(err.message || 'Could not start the Kite login');
+      setConnecting(false);
+    }
+  };
+
+  const handleGrowwConnect = async () => {
+    if (!selectedBroker) return;
+    setConnecting(true);
+    setError(null);
+    try {
+      await api.brokers.growwConnect(selectedBroker._id, growwTotp.trim() || undefined);
+      setGrowwTotp('');
+      setSuccessMsg('Groww connected for today. Sessions end at 6 AM IST.');
+      setTimeout(() => setSuccessMsg(null), 4000);
+      await fetchUserAndBrokers(true);
+    } catch (err: any) {
+      setError(err.message || 'Could not connect Groww');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
   const getOAuthUrl = () => {
     const targetUserId = selectedBroker?.user_id || currentUserId;
     return getUpstoxOAuthStartUrl(targetUserId, selectedBroker?._id);
   };
 
-  const getBrokerAuthStatus = (broker: Broker): 'authorized' | 'expired' | 'disconnected' => {
-    if (broker.is_internal) return 'authorized';
-    if (broker.access_token) return 'authorized';
-    if (broker.token_status === 'expired') return 'expired';
-    return 'disconnected';
+  const getBrokerAuthStatus = (broker: Broker): 'authorized' | 'expired' | 'disconnected' => authStatusOf(broker);
+
+  const handleTestConnection = async () => {
+    if (!selectedBroker) return;
+    setTesting(true);
+    setTestResult(null);
+    setError(null);
+    try {
+      const res = await api.brokers.test(selectedBroker._id);
+      setTestResult(res.data);
+    } catch (err: any) {
+      setError(err.message || 'Connection test failed');
+    } finally {
+      setTesting(false);
+    }
   };
 
   const getAuthStatusLabel = (status: 'authorized' | 'expired' | 'disconnected') => {
@@ -356,10 +417,18 @@ export default function BrokersListView() {
           </button>
           <button
             onClick={handleStartCreate}
-            className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-2 px-4 rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-lg hover:shadow-indigo-500/10 cursor-pointer"
+            className="bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white font-bold py-2 px-3 rounded-xl text-xs flex items-center gap-1.5 border border-slate-800 transition-colors cursor-pointer"
+            title="Enter key-value settings by hand (custom or advanced setups)"
           >
             <Plus className="w-4 h-4" />
-            Add Integration
+            Custom setup
+          </button>
+          <button
+            onClick={() => setShowWizard(true)}
+            className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-2 px-4 rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-lg hover:shadow-indigo-500/10 cursor-pointer"
+          >
+            <Plug className="w-4 h-4" />
+            Connect a broker
           </button>
         </div>
       </div>
@@ -668,14 +737,15 @@ export default function BrokersListView() {
 
                     const currentClientId = credentialRows.find(r => r.key === 'client_id')?.value?.trim() || '';
                     const currentClientSecret = credentialRows.find(r => r.key === 'client_secret')?.value?.trim() || '';
+                    const secretSaved = (selectedBroker.secrets_set || []).includes('client_secret');
                     const isDummyOrMissing = !currentClientId ||
                       currentClientId.toLowerCase().startsWith('dummy') ||
-                      !currentClientSecret ||
+                      (!currentClientSecret && !secretSaved) ||
                       currentClientSecret.toLowerCase().startsWith('dummy');
 
                     const savedClientId = selectedBroker.credentials?.client_id || '';
-                    const savedClientSecret = selectedBroker.credentials?.client_secret || '';
-                    const hasUnsavedChanges = currentClientId !== savedClientId || (currentClientSecret && currentClientSecret !== savedClientSecret);
+                    // Secrets are never sent to the browser: anything typed is an unsaved change.
+                    const hasUnsavedChanges = currentClientId !== savedClientId || Boolean(currentClientSecret);
 
                     return (
                     <div className="p-4 bg-slate-950 border border-slate-850 rounded-xl space-y-4">
@@ -721,14 +791,6 @@ export default function BrokersListView() {
                         </div>
                       )}
 
-                      {isAuthorized && selectedBroker.access_token && (
-                        <div className="p-3 bg-slate-900 border border-slate-800 rounded-lg space-y-1 font-mono">
-                          <span className="text-[9px] uppercase font-bold text-slate-500">Access Token (Stored)</span>
-                          <p className="text-[10px] text-slate-400 overflow-hidden text-ellipsis whitespace-nowrap">
-                            {selectedBroker.access_token.substring(0, 15)}...************************
-                          </p>
-                        </div>
-                      )}
 
                       {isDummyOrMissing || hasUnsavedChanges ? (
                         <button
@@ -745,7 +807,7 @@ export default function BrokersListView() {
                         <a
                           href={getOAuthUrl()}
                           target="_blank"
-                          rel="noopener noreferrer"
+                          rel="opener"
                           className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-850 hover:bg-slate-800 text-indigo-400 hover:text-indigo-300 font-bold font-mono tracking-wide rounded-lg text-[10px] border border-indigo-900/65 transition-colors cursor-pointer shadow-md"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
@@ -755,6 +817,101 @@ export default function BrokersListView() {
                     </div>
                     );
                   })()}
+
+                  {/* Daily session for Zerodha and Groww */}
+                  {!isCreating && selectedBroker && (selectedPlatform === 'zerodha' || selectedPlatform === 'groww') && (() => {
+                    const isZerodha = selectedPlatform === 'zerodha';
+                    const creds = selectedBroker.credentials || {};
+                    const secretsSet = selectedBroker.secrets_set || [];
+                    const has = (k: 'api_key' | 'api_secret' | 'totp_secret') => secretsSet.includes(k) || Boolean(creds[k]);
+                    const saved = { totp_secret: has('totp_secret') };
+                    const missing = isZerodha
+                      ? !has('api_key') || !has('api_secret')
+                      : !has('api_key') || (!has('totp_secret') && !has('api_secret') && !growwTotp.trim());
+                    const brokerLabel = isZerodha ? 'Zerodha' : 'Groww';
+                    return (
+                      <div className="p-4 bg-slate-950 border border-slate-850 rounded-xl space-y-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <h4 className="text-xs font-bold text-slate-200">Daily {brokerLabel} session</h4>
+                            <p className="text-[10px] text-slate-500 mt-0.5 leading-normal">
+                              {isZerodha
+                                ? 'Sign in on Kite once each trading day. The session ends at 6 AM IST.'
+                                : 'With a saved totp_secret the session renews itself every morning; otherwise connect once each trading day.'}
+                            </p>
+                          </div>
+                          <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded flex items-center gap-1 ${getAuthStatusClasses(getBrokerAuthStatus(selectedBroker))}`}>
+                            {getAuthStatusLabel(getBrokerAuthStatus(selectedBroker))}
+                          </span>
+                        </div>
+
+                        {isZerodha && (
+                          <div className="p-3 bg-slate-900 border border-slate-800 rounded-lg text-[10px] text-slate-400 leading-normal space-y-1">
+                            <p>Set this redirect URL on your Kite Connect app:</p>
+                            <p className="font-mono text-slate-300 break-all">{getKiteRedirectUrl()}</p>
+                            <p>Kite only accepts API orders from a registered static IP; register the platform's outbound IP on the app too.</p>
+                          </div>
+                        )}
+
+                        {!isZerodha && !saved.totp_secret && (
+                          <label className="block text-[10px] text-slate-400 space-y-1">
+                            <span>6-digit TOTP code from your authenticator (optional if api_secret is saved)</span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
+                              maxLength={6}
+                              value={growwTotp}
+                              onChange={(e) => setGrowwTotp(e.target.value.replace(/\D/g, ''))}
+                              className="w-32 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-700"
+                            />
+                          </label>
+                        )}
+
+                        {missing && (
+                          <p className="text-[10px] text-amber-300 leading-normal">
+                            Save {isZerodha ? 'api_key and api_secret' : 'api_key and totp_secret (or api_secret)'} above first.
+                          </p>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={missing || connecting}
+                          onClick={isZerodha ? handleKiteLogin : handleGrowwConnect}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-850 hover:bg-slate-800 text-indigo-400 hover:text-indigo-300 font-bold font-mono tracking-wide rounded-lg text-[10px] border border-indigo-900/65 transition-colors cursor-pointer shadow-md disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          {connecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
+                          {isZerodha ? 'Log in with Kite' : 'Connect Groww'}
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Live connection test (funds call with today's session) */}
+                  {!isCreating && selectedBroker && ['upstox', 'zerodha', 'groww'].includes(selectedPlatform) && (
+                    <div className="p-4 bg-slate-950 border border-slate-850 rounded-xl space-y-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-200">Connection test</h4>
+                          <p className="text-[10px] text-slate-500 mt-0.5">Reads your available cash from the broker with today's session. No order is placed.</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleTestConnection}
+                          disabled={testing}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-slate-200 font-bold rounded-lg text-[10px] border border-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                          Test connection
+                        </button>
+                      </div>
+                      {testResult && (
+                        <p className={`text-[11px] ${testResult.ok ? 'text-emerald-300' : 'text-amber-300'}`} role="status">
+                          {testResult.ok ? `${testResult.message}. Available cash: ${formatCash(testResult.available_cash)}.` : testResult.message}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Actions Footer */}
                   <div className="flex items-center justify-between border-t border-slate-800 pt-4 mt-2">
@@ -801,6 +958,21 @@ export default function BrokersListView() {
         </div>
 
       </div>
+
+      {showWizard && (
+        <ConnectBrokerWizard
+          enabledPlatforms={externalBrokerIds.map((e) => e.external_broker_id)}
+          currentUserId={currentUserId}
+          onClose={() => {
+            setShowWizard(false);
+            fetchUserAndBrokers(true);
+          }}
+          onSaved={(b) => {
+            handleSelectBroker(b);
+            fetchUserAndBrokers(true);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -809,7 +981,7 @@ export default function BrokersListView() {
 interface CredentialRowProps {
   key?: any;
   index: number;
-  row: { key: string; value: string; isSecret?: boolean };
+  row: CredentialRowValue;
   onChange: (index: number, field: 'key' | 'value' | 'isSecret', value: any) => void;
   onRemove: (index: number) => void;
 }
@@ -835,8 +1007,8 @@ function CredentialRow({ index, row, onChange, onRemove }: CredentialRowProps) {
       <div className="flex-1.5 flex items-center gap-1.5 relative">
         <input
           type={row.isSecret && !showVal ? "password" : "text"}
-          required
-          placeholder="Value"
+          required={!row.saved}
+          placeholder={row.saved ? 'Saved (leave blank to keep)' : 'Value'}
           value={row.value}
           onChange={(e) => onChange(index, 'value', e.target.value)}
           className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-3 pr-8 py-2 text-xs text-slate-200 placeholder-slate-700 focus:outline-hidden focus:border-indigo-500 transition-colors font-mono"

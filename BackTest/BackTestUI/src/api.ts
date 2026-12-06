@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { BrokerSetupInfo, BrokerStatusItem, BrokerTestResult } from './types';
+
 const BASE_URL = '/backtestapp';
 
 // Custom authentication error class to identify session invalidation/expiration
@@ -1029,6 +1031,43 @@ export const api = {
         headers: getHeaders(),
       });
       return handleResponse<{ message: string }>(res);
+    },
+
+    /** Kite login page for this Zerodha broker (one-time link, valid 10 minutes). */
+    async kiteLoginUrl(id: string) {
+      const res = await fetch(`${BASE_URL}/brokers/${id}/kite/login-url`, {
+        method: 'GET',
+        headers: getHeaders(),
+      });
+      return handleResponse<{ url: string }>(res);
+    },
+
+    /** Create today's Groww session (TOTP from the saved secret, or the code typed in). */
+    async growwConnect(id: string, totp?: string) {
+      const res = await fetch(`${BASE_URL}/brokers/${id}/groww/connect`, {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify(totp ? { totp } : {}),
+      });
+      return handleResponse<{ message: string; data: { expires_at: string } }>(res);
+    },
+
+    /** What each broker needs (fields, console link, redirect path) and the platform's static IPs. */
+    async setupInfo() {
+      const res = await fetch(`${BASE_URL}/brokers/setup-info`, { method: 'GET', headers: getHeaders() });
+      return handleResponse<BrokerSetupInfo>(res);
+    },
+
+    /** The signed-in user's external brokers with today's session state. */
+    async status() {
+      const res = await fetch(`${BASE_URL}/brokers/status`, { method: 'GET', headers: getHeaders() });
+      return handleResponse<{ items: BrokerStatusItem[] }>(res);
+    },
+
+    /** Live check: a funds call to the broker with today's session. */
+    async test(id: string) {
+      const res = await fetch(`${BASE_URL}/brokers/${id}/test`, { method: 'POST', headers: getHeaders() });
+      return handleResponse<{ data: BrokerTestResult }>(res);
     },
   },
 

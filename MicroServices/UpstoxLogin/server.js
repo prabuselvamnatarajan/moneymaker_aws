@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 
 import { get_new_access_token, start_app_upstox } from './login.js';
+import { loginReturnUrl } from './loginReturn.js';
 
 const app = express();
 const port = process.env.PORT || 80;
@@ -22,10 +23,11 @@ app.get('/', async (req, res) => {
             const targetBrokerId = stateParts[1] || null;
 
             await get_new_access_token(code, targetUserId, targetBrokerId);
-            res.send('Success!!!');
+            // Back to the Brokers page (or the opener tab, which closes this one).
+            res.redirect(loginReturnUrl({ ok: true }));
         } catch (error) {
             console.error('Error getting access token or performing operation:', error);
-            res.status(500).send(error.message || 'Internal Server Error');
+            res.redirect(loginReturnUrl({ ok: false, reason: error.message || 'Upstox login failed' }));
         }
         return;
     }
@@ -40,7 +42,7 @@ app.get('/', async (req, res) => {
         res.redirect(redirectUrl);
     } catch (err) {
         console.error('Error redirecting to Upstox authorization dialog:', err);
-        res.status(500).send(`Internal Server Error: ${err.message}`);
+        res.redirect(loginReturnUrl({ ok: false, reason: err.message || 'Could not start the Upstox login' }));
     }
 });
 
