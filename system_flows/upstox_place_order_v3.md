@@ -28,12 +28,12 @@ Authorization: Bearer <access_token>
 | `quantity` | Yes | int32 | Units for equity and F&O; lots for commodity | Positive integer, otherwise 400 |
 | `product` | Yes | string | `I`, `D`, `MTF` | Uppercased and validated |
 | `validity` | Yes | string | `DAY`, `IOC` | Uppercased and validated |
-| `price` | Yes | float | Order price | `0` for `MARKET` / `SL-M`; must be > 0 for `LIMIT` / `SL` |
+| `price` | Yes | float | Order price | Always `0`: only `MARKET` orders are supported for now |
 | `instrument_token` | Yes | string | Instrument key, e.g. `NSE_FO\|43919` | Trimmed and must not be empty |
-| `order_type` | Yes | string | `MARKET`, `LIMIT`, `SL`, `SL-M` | Uppercased and validated |
+| `order_type` | Yes | string | `MARKET`, `LIMIT`, `SL`, `SL-M` | Only `MARKET` is sent; placeorder refuses the others with 400 |
 | `transaction_type` | Yes | string | `BUY`, `SELL` | Uppercased and validated |
 | `disclosed_quantity` | Yes | int32 | Quantity shown in market depth | Integer from 0 to `quantity` (default 0) |
-| `trigger_price` | Yes | float | Stop-loss trigger | Must be > 0 for `SL` / `SL-M`; `0` otherwise |
+| `trigger_price` | Yes | float | Stop-loss trigger | Always `0` (MARKET only) |
 | `is_amo` | No | boolean | After-market order flag. Upstox ignores it and infers it from the market session. | `true` only for `true` / `"true"` |
 | `slice` | No | boolean | Auto-split above the freeze quantity (default `false`) | `true` only for `true` / `"true"` |
 | `tag` | No | string | Free text; retrievable via Order History. No documented length limit. | The broker reference: 16 base32 characters derived from `client_order_id` (`brokerRef.js`), so an order whose outcome is unknown can be found in Order History |

@@ -115,15 +115,6 @@ export function deriveStatus({ terminal, quantity, filled }) {
     return ORDER_STATUS.OPEN;
 }
 
-/** Parse a price that must be positive for priced order types. */
-export function positiveNumber(value, name, orderType) {
-    const n = Number(value);
-    if (!Number.isFinite(n) || n <= 0) {
-        throw httpError(400, `${orderType} orders need a positive ${name}; got ${JSON.stringify(value)}`);
-    }
-    return n;
-}
-
 export function enumField(value, allowed, name) {
     const normalized = typeof value === 'string' ? value.trim().toUpperCase() : value;
     if (!allowed.includes(normalized)) {
@@ -143,26 +134,35 @@ export function positiveInteger(value, name) {
 /**
  * Our internal order vocabulary is Upstox's (strategies were built on it).
  * Other adapters translate from it: product D = delivery, I = intraday, MTF.
+ *
+ * Only MARKET orders are supported for now (product decision, 2026-12-06).
+ * LIMIT, SL and SL-M are refused with 400 before anything is held or sent;
+ * adding one back means adding its price fields to every adapter and tests.
  */
 export const INTERNAL_PRODUCTS = ['I', 'D', 'MTF'];
-export const INTERNAL_ORDER_TYPES = ['MARKET', 'LIMIT', 'SL', 'SL-M'];
+export const SUPPORTED_ORDER_TYPES = ['MARKET'];
 export const INTERNAL_SIDES = ['BUY', 'SELL'];
-export const PRICED_ORDER_TYPES = ['LIMIT', 'SL'];
-export const TRIGGERED_ORDER_TYPES = ['SL', 'SL-M'];
+
+/** 400 unless the order is a MARKET order. A missing order_type means MARKET. */
+export function marketOnly(orderType) {
+    const t = orderType == null || orderType === '' ? 'MARKET' : String(orderType).trim().toUpperCase();
+    if (!SUPPORTED_ORDER_TYPES.includes(t)) {
+        throw httpError(400, `Only MARKET orders are supported for now; got order_type ${JSON.stringify(orderType)}`);
+    }
+    return t;
+}
 
 /** Validate the broker-independent part of an internal order once. */
 export function validateInternalOrder(order = {}) {
-    const order_type = enumField(order.order_type, INTERNAL_ORDER_TYPES, 'order_type');
+    const order_type = marketOnly(order.order_type);
     const transaction_type = enumField(order.transaction_type, INTERNAL_SIDES, 'transaction_type');
     const product = enumField(order.product, INTERNAL_PRODUCTS, 'product');
     const quantity = positiveInteger(order.quantity, 'quantity');
-    const price = PRICED_ORDER_TYPES.includes(order_type) ? positiveNumber(order.price, 'price', order_type) : 0;
-    const trigger_price = TRIGGERED_ORDER_TYPES.includes(order_type) ? positiveNumber(order.trigger_price, 'trigger_price', order_type) : 0;
     const instrument_token = typeof order.instrument_token === 'string' ? order.instrument_token.trim() : '';
     if (!instrument_token) {
         throw httpError(400, 'instrument_token is required for a broker order');
     }
-    return { order_type, transaction_type, product, quantity, price, trigger_price, instrument_token };
+    return { order_type, transaction_type, product, quantity, instrument_token };
 }
 
 /**

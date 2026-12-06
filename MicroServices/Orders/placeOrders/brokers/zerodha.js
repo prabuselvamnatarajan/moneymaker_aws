@@ -1,6 +1,6 @@
 import {
     callBroker, placeOrderResult, readResult, httpError, enumField, validateInternalOrder,
-    deriveStatus, toNumber, combineSlices, TRIGGERED_ORDER_TYPES, PRICED_ORDER_TYPES,
+    deriveStatus, toNumber, combineSlices,
 } from './common.js';
 import { parseInstrumentKey } from './instruments.js';
 
@@ -59,10 +59,8 @@ export function buildKiteOrderFields(order, instrument, { brokerRef } = {}) {
         product: kiteProduct(base.product, instrument.kind),
         validity,
     };
-    if (PRICED_ORDER_TYPES.includes(base.order_type)) fields.price = String(base.price);
-    if (TRIGGERED_ORDER_TYPES.includes(base.order_type)) fields.trigger_price = String(base.trigger_price);
-    // Kite rejects MARKET and SL-M orders without market protection; -1 = automatic.
-    if (base.order_type === 'MARKET' || base.order_type === 'SL-M') fields.market_protection = '-1';
+    // Kite rejects MARKET orders without market protection; -1 = automatic.
+    fields.market_protection = '-1';
     const disclosed = Number(order.disclosed_quantity || 0);
     if (instrument.kind === 'EQ' && Number.isInteger(disclosed) && disclosed > 0 && disclosed <= base.quantity) {
         fields.disclosed_quantity = String(disclosed);

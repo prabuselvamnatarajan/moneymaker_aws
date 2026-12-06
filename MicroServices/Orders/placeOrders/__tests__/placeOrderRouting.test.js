@@ -110,9 +110,14 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
         assert.equal(payload.quantity, 75);
     });
 
-    it('TC-PO-012: buildBrokerOrderPayload preserves price for LIMIT orders', async () => {
-        const payload = await buildBrokerOrderPayload({ ...strategyOrder, order_type: 'LIMIT', price: 245.0 });
-        assert.equal(payload.price, 245.0);
+    it('TC-PO-012: LIMIT, SL and SL-M orders are refused with 400 (MARKET only for now)', async () => {
+        for (const order_type of ['LIMIT', 'limit', 'SL', 'SL-M']) {
+            await assert.rejects(
+                () => buildBrokerOrderPayload({ ...strategyOrder, order_type, price: 245, trigger_price: 240 }),
+                (err) => err.statusCode === 400 && /Only MARKET orders/.test(err.message),
+                order_type
+            );
+        }
     });
 
     it('TC-PO-032: the Upstox payload holds exactly the documented V3 fields', async () => {
@@ -137,12 +142,12 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
 
     it('TC-PO-034: coerces string values to the types Upstox expects', async () => {
         const payload = await buildBrokerOrderPayload({
-            ...strategyOrder, quantity: '75', order_type: 'limit', price: '245.5', product: 'i', validity: 'ioc',
+            ...strategyOrder, quantity: '75', order_type: 'market', price: '245.5', product: 'i', validity: 'ioc',
             transaction_type: 'sell', disclosed_quantity: '10', is_amo: 'true', slice: 'false',
         });
         assert.equal(payload.quantity, 75);
-        assert.equal(payload.price, 245.5);
-        assert.equal(payload.order_type, 'LIMIT');
+        assert.equal(payload.price, 0, 'a MARKET order never carries the strategy price');
+        assert.equal(payload.order_type, 'MARKET');
         assert.equal(payload.product, 'I');
         assert.equal(payload.validity, 'IOC');
         assert.equal(payload.transaction_type, 'SELL');
@@ -154,7 +159,7 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
     it('TC-PO-035: rejects values outside the documented enums with 400', async () => {
         const cases = [
             { order_type: 'STOP' }, { transaction_type: 'SHORT' }, { product: 'CNC' }, { validity: 'GTC' },
-            { order_type: undefined }, { product: undefined },
+            { product: undefined },
         ];
         for (const override of cases) {
             await assert.rejects(() => buildBrokerOrderPayload({ ...strategyOrder, ...override }), (err) => err.statusCode === 400, JSON.stringify(override));
@@ -172,15 +177,12 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
         }
     });
 
-    it('TC-PO-037: LIMIT/SL need a price and SL/SL-M need a trigger_price', async () => {
-        await assert.rejects(() => buildBrokerOrderPayload({ ...strategyOrder, order_type: 'LIMIT', price: 0 }), /positive price/);
-        await assert.rejects(() => buildBrokerOrderPayload({ ...strategyOrder, order_type: 'SL', price: 100, trigger_price: 0 }), /trigger_price/);
-        await assert.rejects(() => buildBrokerOrderPayload({ ...strategyOrder, order_type: 'SL-M', trigger_price: undefined }), /trigger_price/);
-        const slm = await buildBrokerOrderPayload({ ...strategyOrder, order_type: 'SL-M', price: 99, trigger_price: 98 });
-        assert.equal(slm.price, 0);
-        assert.equal(slm.trigger_price, 98);
-        const market = await buildBrokerOrderPayload({ ...strategyOrder, trigger_price: 50 });
+    it('TC-PO-037: MARKET orders never carry a price or trigger, and a missing order_type means MARKET', async () => {
+        const market = await buildBrokerOrderPayload({ ...strategyOrder, price: 99, trigger_price: 50 });
+        assert.equal(market.price, 0);
         assert.equal(market.trigger_price, 0);
+        const { order_type: _omit, ...noType } = strategyOrder;
+        assert.equal((await buildBrokerOrderPayload(noType)).order_type, 'MARKET');
     });
 
     it('TC-PO-038: the Upstox tag is the broker reference from client_order_id, not the symbol tag', async () => {

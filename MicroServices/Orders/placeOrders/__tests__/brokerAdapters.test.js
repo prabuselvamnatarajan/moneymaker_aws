@@ -39,16 +39,18 @@ describe('Zerodha (Kite Connect v3) adapter', () => {
         assert.ok(REF.length <= 20, 'Kite tags are at most 20 characters');
     });
 
-    it('TC-PO-072: products map D->CNC/NRML, I->MIS; SL needs price and trigger', () => {
+    it('TC-PO-072: products map D->CNC/NRML, I->MIS; every order is MARKET with market protection', () => {
         const eq = { exchange: 'NSE', tradingsymbol: 'RELIANCE', kind: 'EQ' };
         assert.equal(buildKiteOrderFields(order, eq).product, 'CNC');
         assert.equal(buildKiteOrderFields({ ...order, product: 'I' }, eq).product, 'MIS');
         assert.throws(() => buildKiteOrderFields({ ...order, product: 'MTF' }, { ...eq, kind: 'FO' }), (e) => e.statusCode === 400);
-        const sl = buildKiteOrderFields({ ...order, order_type: 'SL', price: 101, trigger_price: 100 }, eq);
-        assert.equal(sl.price, '101');
-        assert.equal(sl.trigger_price, '100');
-        assert.equal('market_protection' in sl, false);
-        assert.equal(buildKiteOrderFields({ ...order, order_type: 'SL-M', trigger_price: 99 }, eq).market_protection, '-1');
+        const f = buildKiteOrderFields({ ...order, price: 101, trigger_price: 100 }, eq);
+        assert.equal('price' in f, false);
+        assert.equal('trigger_price' in f, false);
+        assert.equal(f.market_protection, '-1');
+        for (const order_type of ['LIMIT', 'SL', 'SL-M']) {
+            assert.throws(() => buildKiteOrderFields({ ...order, order_type, price: 101, trigger_price: 100 }, eq), (e) => e.statusCode === 400 && /Only MARKET/.test(e.message));
+        }
         assert.throws(() => buildKiteOrderFields({ ...order, validity: 'IOC' }, { exchange: 'MCX', tradingsymbol: 'G', kind: 'FO' }), (e) => e.statusCode === 400);
     });
 
@@ -99,14 +101,15 @@ describe('Groww adapter', () => {
         await assert.rejects(resolveGrowwInstrument({ ...order, instrument_token: 'MCX_FO|1' }, lookup), (e) => e.statusCode === 409);
     });
 
-    it('TC-PO-077: the body carries order_reference_id, SL_M spelling, DAY only, no MTF', () => {
+    it('TC-PO-077: the body carries order_reference_id, MARKET only, DAY only, no MTF', () => {
         const ins = { exchange: 'NSE', segment: 'CASH', trading_symbol: 'RELIANCE', kind: 'EQ' };
-        const b = buildGrowwOrderBody({ ...order, order_type: 'SL-M', trigger_price: 99 }, ins, { brokerRef: REF });
-        assert.equal(b.order_type, 'SL_M');
+        const b = buildGrowwOrderBody({ ...order, price: 99, trigger_price: 99 }, ins, { brokerRef: REF });
+        assert.equal(b.order_type, 'MARKET');
         assert.equal(b.order_reference_id, REF);
         assert.equal(b.product, 'CNC');
-        assert.equal(b.trigger_price, 99);
         assert.equal('price' in b, false);
+        assert.equal('trigger_price' in b, false);
+        assert.throws(() => buildGrowwOrderBody({ ...order, order_type: 'SL-M', trigger_price: 99 }, ins, { brokerRef: REF }), (e) => e.statusCode === 400);
         assert.throws(() => buildGrowwOrderBody({ ...order, validity: 'IOC' }, ins, { brokerRef: REF }), (e) => e.statusCode === 400);
         assert.throws(() => buildGrowwOrderBody({ ...order, product: 'MTF' }, ins, { brokerRef: REF }), (e) => e.statusCode === 400);
         assert.throws(() => buildGrowwOrderBody(order, ins, {}), (e) => e.statusCode === 400);

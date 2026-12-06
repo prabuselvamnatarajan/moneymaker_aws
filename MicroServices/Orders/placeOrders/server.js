@@ -21,7 +21,7 @@ import {
 import { getAccessTokenFromRedis } from './redis_utils/AuthoriseUpstoxClient.js';
 import { setAccountBalanceToRedis } from './redis_utils/account_utils.js';
 import { resolveBalanceAfterLiveOrder } from './resolveBalanceAfterLiveOrder.js';
-import { isMissingRequiredOrderFields, isMissingClientOrderId } from './orderValidation.js';
+import { isMissingRequiredOrderFields, isMissingClientOrderId, isUnsupportedOrderType } from './orderValidation.js';
 import { createOrderFlow, closingBalanceOf } from './orderFlow.js';
 import { createLiveOrderGate } from './liveOrderGate.js';
 import { getRedisClient, closeRedisClient } from './redisClient.js';
@@ -107,6 +107,11 @@ app.post('/', async (req, res) => {
 
     if (isMissingClientOrderId(body)) {
         return res.status(400).send('Bad Request: client_order_id is required (reuse the same id when retrying an order)');
+    }
+
+    if (isUnsupportedOrderType(body)) {
+        res.set(RETRY_SAFE_HEADER, 'false');
+        return res.status(400).send(`Bad Request: only MARKET orders are supported for now; got order_type ${JSON.stringify(body.order_type)}`);
     }
 
     if ((body.price === null || body.price <= 0) && !(body.ltp > 0)) {

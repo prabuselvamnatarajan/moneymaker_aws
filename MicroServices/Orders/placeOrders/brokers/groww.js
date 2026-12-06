@@ -1,6 +1,6 @@
 import {
     BROKER_OUTCOMES, callBroker, placeOrderResult, readResult, brokerError, httpError, validateInternalOrder,
-    deriveStatus, toNumber, combineSlices, TRIGGERED_ORDER_TYPES, PRICED_ORDER_TYPES,
+    deriveStatus, toNumber, combineSlices,
 } from './common.js';
 import { parseInstrumentKey } from './instruments.js';
 
@@ -50,12 +50,10 @@ export function buildGrowwOrderBody(order, instrument, { brokerRef } = {}) {
         exchange: instrument.exchange,
         segment: instrument.segment,
         product: growwProduct(base.product, instrument.segment),
-        order_type: base.order_type === 'SL-M' ? 'SL_M' : base.order_type,
+        order_type: base.order_type,
         transaction_type: base.transaction_type,
         order_reference_id: brokerRef,
     };
-    if (PRICED_ORDER_TYPES.includes(base.order_type)) body.price = base.price;
-    if (TRIGGERED_ORDER_TYPES.includes(base.order_type)) body.trigger_price = base.trigger_price;
     return body;
 }
 

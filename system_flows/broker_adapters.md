@@ -1,5 +1,7 @@
 # Broker adapters: Upstox, Zerodha (Kite Connect), Groww
 
+**Only MARKET orders are supported for now** (decision 2026-12-06), in every mode: placeorder refuses `LIMIT`, `SL` and `SL-M` with 400 before anything is held or sent, so PAPER and BACKTEST results match what LIVE can do.
+
 Market data stays on the admin Upstox feed. Only order placement is broker specific: `placeorder` picks an adapter by the account broker's `external_broker_id` (`strategy_details.external_broker_id`).
 
 Code: `MicroServices/Orders/placeOrders/brokers/` (one file per broker, `registry.js`, `common.js`), `orderFlow.js`, `orderTracker.js`, `reconciler.js`, `maintenance.js`.
@@ -77,7 +79,7 @@ An instrument missing from today's list is refused (409), never guessed.
 ## Zerodha (Kite Connect v3)
 
 - Place: `POST https://api.kite.trade/orders/regular` (form), headers `X-Kite-Version: 3`, `Authorization: token api_key:access_token`.
-- Fields: `tradingsymbol, exchange, transaction_type, order_type, quantity, product, validity, price?, trigger_price?, market_protection=-1 (MARKET and SL-M), disclosed_quantity? (equity), autoslice? (slice), tag`.
+- Fields: `tradingsymbol, exchange, transaction_type, order_type, quantity, product, validity, market_protection=-1 (always: every order is MARKET), disclosed_quantity? (equity), autoslice? (slice), tag`.
 - Products: `D` → `CNC` (equity) / `NRML` (F&O), `I` → `MIS`, `MTF` → `MTF` (equity only). Validity `DAY`/`IOC` (no IOC on MCX).
 - Status: `GET /orders/:id` (last history entry), order book `GET /orders`, funds `GET /user/margins/equity` → `available.live_balance`.
 - Limits: 10 orders/s (hard sliding window), 400/min, 5,000/day.
@@ -87,7 +89,7 @@ An instrument missing from today's list is refused (409), never guessed.
 ## Groww (Trade API v1)
 
 - Place: `POST https://api.groww.in/v1/order/create` (JSON), headers `Authorization: Bearer <token>`, `X-API-VERSION: 1.0`.
-- Body: `trading_symbol, quantity, validity (DAY only), exchange, segment (CASH/FNO), product (CNC/MIS/NRML), order_type (MARKET/LIMIT/SL/SL_M), transaction_type, order_reference_id, price?, trigger_price?`. No MTF.
+- Body: `trading_symbol, quantity, validity (DAY only), exchange, segment (CASH/FNO), product (CNC/MIS/NRML), order_type (MARKET), transaction_type, order_reference_id`. No MTF.
 - A duplicate `order_reference_id` (GA007) means Groww already holds our order: treated as an unknown outcome and adopted by reference.
 - Status: `GET /order/detail/{id}?segment=`, by reference `GET /order/status/reference/{ref}?segment=`, list `GET /order/list?segment=&page=&page_size=100`, funds `GET /margins/detail/user` → `clear_cash`.
 - Limits: 10 orders/s, 250/min.
