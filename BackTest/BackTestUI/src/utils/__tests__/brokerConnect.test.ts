@@ -9,6 +9,10 @@ import {
   authStatusOf,
   loginReminderText,
   formatCash,
+  readBrokerLoginResult,
+  brokerLoginFromMessage,
+  brokerLoginResultText,
+  BROKER_LOGIN_MESSAGE,
 } from '../brokerConnect';
 
 const kiteFields = [
@@ -59,5 +63,20 @@ describe('Connect Broker wizard helpers', () => {
   it('TC-UI-BRK-006: cash is shown in rupees, or "not reported"', () => {
     assert.equal(formatCash(null), 'not reported');
     assert.match(formatCash(12500.5), /^₹12,500\.5$/);
+  });
+
+  it('TC-UI-BRK-007: a login return URL opens the Brokers page with the result', () => {
+    assert.deepEqual(readBrokerLoginResult('?broker=upstox&broker_login=connected'), { broker: 'upstox', ok: true, reason: undefined });
+    assert.deepEqual(readBrokerLoginResult('?broker=zerodha&broker_login=failed&reason=expired'), { broker: 'zerodha', ok: false, reason: 'expired' });
+    assert.equal(readBrokerLoginResult('?foo=1'), null);
+    assert.equal(brokerLoginResultText({ broker: 'upstox', ok: true }), 'Upstox is connected for today.');
+    assert.equal(brokerLoginResultText({ broker: 'zerodha', ok: false, reason: 'expired' }), 'Zerodha login failed: expired');
+  });
+
+  it('TC-UI-BRK-008: only our own login message is accepted from the login tab', () => {
+    assert.deepEqual(brokerLoginFromMessage({ type: BROKER_LOGIN_MESSAGE, broker: 'upstox', ok: true }), { broker: 'upstox', ok: true, reason: undefined });
+    assert.equal(brokerLoginFromMessage({ type: 'other', broker: 'upstox', ok: true }), null);
+    assert.equal(brokerLoginFromMessage({ type: BROKER_LOGIN_MESSAGE, broker: 'upstox', ok: 'yes' }), null);
+    assert.equal(brokerLoginFromMessage('cobra:broker-login'), null);
   });
 });

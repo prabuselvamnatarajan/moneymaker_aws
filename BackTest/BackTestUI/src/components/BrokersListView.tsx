@@ -2,7 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { api } from '../api';
 import { Broker, ExternalBroker } from '../types';
 import { getUpstoxOAuthStartUrl } from '../utils/upstoxOAuth';
-import { getDefaultCredentialRows, getKiteRedirectUrl, takeBrokerLoginResult, authStatusOf, formatCash } from '../utils/brokerConnect';
+import {
+  getDefaultCredentialRows, getKiteRedirectUrl, authStatusOf, formatCash,
+  brokerLoginFromMessage, brokerLoginResultText, BrokerLoginResult,
+} from '../utils/brokerConnect';
 import ConnectBrokerWizard from './ConnectBrokerWizard';
 import type { BrokerTestResult } from '../types';
 import { 
@@ -25,7 +28,7 @@ function credentialRowsOf(broker: Broker): CredentialRowValue[] {
   }));
 }
 
-export default function BrokersListView() {
+export default function BrokersListView({ loginResult = null }: { loginResult?: BrokerLoginResult | null } = {}) {
   const [brokers, setBrokers] = useState<Broker[]>([]);
   const [externalBrokerIds, setExternalBrokerIds] = useState<ExternalBroker[]>([]);
   const [loading, setLoading] = useState(true);
@@ -101,12 +104,27 @@ export default function BrokersListView() {
   };
 
   useEffect(() => {
-    const loginResult = takeBrokerLoginResult();
-    if (loginResult) {
-      if (loginResult.ok) setSuccessMsg(`${loginResult.broker.toUpperCase()} connected for today. Sessions end at 6 AM IST.`);
-      else setError(`${loginResult.broker.toUpperCase()} login failed${loginResult.reason ? `: ${loginResult.reason}` : ''}`);
-    }
+    const showLoginResult = (r: BrokerLoginResult) => {
+      if (r.ok) {
+        setError(null);
+        setSuccessMsg(brokerLoginResultText(r));
+        setTimeout(() => setSuccessMsg(null), 6000);
+      } else {
+        setError(brokerLoginResultText(r));
+      }
+    };
+    if (loginResult) showLoginResult(loginResult);
     fetchUserAndBrokers();
+
+    // A login tab opened from here (Upstox) reports back and closes itself.
+    const handleLoginMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      const r = brokerLoginFromMessage(e.data);
+      if (!r) return;
+      showLoginResult(r);
+      window.dispatchEvent(new Event('broker-updated'));
+    };
+    window.addEventListener('message', handleLoginMessage);
 
     const handleBrokerUpdated = () => {
       console.log('[BrokersListView] Received broker-updated window event, refreshing list silently...');
@@ -116,6 +134,7 @@ export default function BrokersListView() {
     window.addEventListener('broker-updated', handleBrokerUpdated);
     return () => {
       window.removeEventListener('broker-updated', handleBrokerUpdated);
+      window.removeEventListener('message', handleLoginMessage);
     };
   }, []);
 
@@ -788,7 +807,7 @@ export default function BrokersListView() {
                         <a
                           href={getOAuthUrl()}
                           target="_blank"
-                          rel="noopener noreferrer"
+                          rel="opener"
                           className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-850 hover:bg-slate-800 text-indigo-400 hover:text-indigo-300 font-bold font-mono tracking-wide rounded-lg text-[10px] border border-indigo-900/65 transition-colors cursor-pointer shadow-md"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />

@@ -23,6 +23,7 @@ import UserProfileView from './components/UserProfileView';
 import LoginView from './components/LoginView';
 import BrokersListView from './components/BrokersListView';
 import BrokerLoginReminder from './components/BrokerLoginReminder';
+import { takeBrokerLoginResult } from './utils/brokerConnect';
 import StrategyTemplatesView from './components/StrategyTemplatesView';
 import DeploymentAnalysisView from './components/DeploymentAnalysisView';
 import LiveCandlestickView from './components/LiveCandlestickView';
@@ -63,7 +64,10 @@ export default function App() {
   };
 
   // --- Master App States ---
-  const [activeScreen, setActiveScreen] = useState<ViewScreen>('dashboard');
+  // Coming back from a broker login (?broker_login=...): open the Brokers page, which shows the result.
+  // Taken once here (the Brokers page can mount more than once while data loads).
+  const [brokerLoginResult] = useState(() => takeBrokerLoginResult());
+  const [activeScreen, setActiveScreen] = useState<ViewScreen>(brokerLoginResult ? 'brokers-list' : 'dashboard');
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -886,7 +890,7 @@ export default function App() {
         );
       case 'brokers-list':
         return (
-          <BrokersListView />
+          <BrokersListView loginResult={brokerLoginResult} />
         );
       case 'deployment-analysis':
         return (

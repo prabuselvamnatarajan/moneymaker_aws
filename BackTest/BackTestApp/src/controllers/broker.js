@@ -87,7 +87,6 @@ export const deleteBrokerController = async (req, res, next) => {
   }
 };
 
-const BROKER_LOGIN_RETURN_URL = process.env.BROKER_LOGIN_RETURN_URL || "/";
 
 export const kiteLoginUrlController = async (req, res, next) => {
   try {
@@ -101,9 +100,9 @@ export const kiteLoginUrlController = async (req, res, next) => {
 
 /** Public: Kite redirects the browser here after the user signs in. */
 export const kiteCallbackController = async (req, res) => {
-  const back = (params) => `${BROKER_LOGIN_RETURN_URL}${BROKER_LOGIN_RETURN_URL.includes("?") ? "&" : "?"}${new URLSearchParams(params)}`;
+  const { completeKiteLogin, brokerLoginReturnUrl } = await import("../services/brokerLogin.js");
+  const back = (params) => brokerLoginReturnUrl(params);
   try {
-    const { completeKiteLogin } = await import("../services/brokerLogin.js");
     await completeKiteLogin(req.query);
     res.redirect(back({ broker: "zerodha", broker_login: "connected" }));
   } catch (err) {

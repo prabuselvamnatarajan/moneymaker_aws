@@ -29,6 +29,14 @@ function httpError(statusCode, message) {
   return err;
 }
 
+/**
+ * Brokers page of the UI with the login result. The default must be the UI
+ * path itself: nginx answers "/" with a 301 that drops the query string.
+ */
+export function brokerLoginReturnUrl(params, base = process.env.BROKER_LOGIN_RETURN_URL || "/backtest-ui/") {
+  return `${base}${base.includes("?") ? "&" : "?"}${new URLSearchParams(params)}`;
+}
+
 export function sessionKey(broker, userId) {
   return `broker_session:${broker}:${userId}`;
 }

@@ -4,8 +4,7 @@ import { journalUpdate, recordBrokerOrder, STATE_RANK } from "../brokerOrder.js"
 import { requiresBalanceCheck, stripBrokerExecutionFields } from "../trade.js";
 import {
   nextSessionExpiry, kiteChecksum, growwApprovalChecksum, createKiteLoginUrl, completeKiteLogin,
-  requestGrowwToken, refreshGrowwSessions, inGrowwRefreshWindow, sessionKey,
-} from "../brokerLogin.js";
+  requestGrowwToken, refreshGrowwSessions, inGrowwRefreshWindow, sessionKey, brokerLoginReturnUrl } from "../brokerLogin.js";
 
 /** Minimal in-memory model with the forward-only upsert semantics of Mongo's unique index. */
 function fakeBrokerOrderModel() {
@@ -148,5 +147,16 @@ describe("Zerodha and Groww daily login", () => {
     assert.deepEqual(body, { key_type: "approval", checksum: growwApprovalChecksum("sec", "1700000000"), timestamp: "1700000000" });
     const bad = async () => ({ ok: false, status: 401, json: async () => ({ error: { code: "GA001", message: "bad key" } }) });
     await assert.rejects(requestGrowwToken(broker, { fetchImpl: bad }), (e) => e.statusCode === 502 && /bad key/.test(e.message));
+  });
+});
+
+describe("broker login return page", () => {
+  it("TC-BL-007: Kite sends the browser to the UI Brokers page, not / (whose redirect drops the query)", () => {
+    assert.equal(brokerLoginReturnUrl({ broker: "zerodha", broker_login: "connected" }, "/backtest-ui/"), "/backtest-ui/?broker=zerodha&broker_login=connected");
+    assert.equal(brokerLoginReturnUrl({ broker: "zerodha", broker_login: "failed" }, "/x?a=1"), "/x?a=1&broker=zerodha&broker_login=failed");
+    const saved = process.env.BROKER_LOGIN_RETURN_URL;
+    delete process.env.BROKER_LOGIN_RETURN_URL;
+    assert.ok(brokerLoginReturnUrl({ broker_login: "connected" }).startsWith("/backtest-ui/?"));
+    if (saved !== undefined) process.env.BROKER_LOGIN_RETURN_URL = saved;
   });
 });

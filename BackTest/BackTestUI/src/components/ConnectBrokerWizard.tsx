@@ -7,6 +7,7 @@ import type { Broker, BrokerPlatformSetup, BrokerSetupInfo, BrokerTestResult } f
 import { getUpstoxOAuthStartUrl, getUpstoxRedirectUri } from '../utils/upstoxOAuth';
 import {
   redirectUrlFor, fieldFormatError, missingRequiredFields, credentialsPayload, formatCash,
+  brokerLoginFromMessage, brokerLoginResultText,
 } from '../utils/brokerConnect';
 
 type Step = 'choose' | 'app' | 'keys' | 'connect';
@@ -73,6 +74,19 @@ export default function ConnectBrokerWizard({ enabledPlatforms, currentUserId, o
 
   useEffect(() => {
     api.brokers.setupInfo().then(setInfo).catch((e: any) => setLoadError(e.message || 'Could not load broker setup details'));
+  }, []);
+
+  // The Upstox login tab reports back here and closes itself.
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      const r = brokerLoginFromMessage(e.data);
+      if (!r) return;
+      if (r.ok) { setError(null); setConnectMsg(`${brokerLoginResultText(r)} Run the connection test below.`); }
+      else setError(brokerLoginResultText(r));
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
   }, []);
 
   useEffect(() => {
@@ -306,7 +320,7 @@ export default function ConnectBrokerWizard({ enabledPlatforms, currentUserId, o
                 <a
                   href={getUpstoxOAuthStartUrl(currentUserId, broker._id)}
                   target="_blank"
-                  rel="noopener noreferrer"
+                  rel="opener"
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
                 >
                   <ExternalLink className="w-3.5 h-3.5" /> Log in with Upstox

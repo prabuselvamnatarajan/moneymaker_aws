@@ -35,12 +35,58 @@ export function getDefaultCredentialRows(platform: string): CredentialRow[] {
   }
 }
 
-/** Reads and clears the ?broker_login= result Kite's callback sends the browser back with. */
-export function takeBrokerLoginResult(): { broker: string; ok: boolean; reason?: string } | null {
-  const params = new URLSearchParams(window.location.search);
+export type BrokerLoginResult = { broker: string; ok: boolean; reason?: string };
+
+/** postMessage type a login tab uses to hand its result to the tab that opened it. */
+export const BROKER_LOGIN_MESSAGE = 'cobra:broker-login';
+
+/** The ?broker_login= result the Kite callback and the Upstox login send the browser back with. */
+export function readBrokerLoginResult(search: string): BrokerLoginResult | null {
+  const params = new URLSearchParams(search);
   const status = params.get('broker_login');
   if (!status) return null;
-  const result = { broker: params.get('broker') || 'broker', ok: status === 'connected', reason: params.get('reason') || undefined };
+  return { broker: params.get('broker') || 'broker', ok: status === 'connected', reason: params.get('reason') || undefined };
+}
+
+/** Text shown on the Brokers page for a login result. */
+export function brokerLoginResultText(result: BrokerLoginResult): string {
+  const name = result.broker.charAt(0).toUpperCase() + result.broker.slice(1);
+  if (result.ok) return `${name} is connected for today.`;
+  return `${name} login failed${result.reason ? `: ${result.reason}` : ''}`;
+}
+
+/** A login message from another tab of this app, or null for anything else. */
+export function brokerLoginFromMessage(data: unknown): BrokerLoginResult | null {
+  if (!data || typeof data !== 'object') return null;
+  const d = data as Record<string, unknown>;
+  if (d.type !== BROKER_LOGIN_MESSAGE || typeof d.broker !== 'string' || typeof d.ok !== 'boolean') return null;
+  return { broker: d.broker, ok: d.ok, reason: typeof d.reason === 'string' ? d.reason : undefined };
+}
+
+/**
+ * In a login tab opened from the Brokers page: give the result to the opener
+ * and close this tab. Returns true when the tab is closing. Without an opener
+ * (Kite logs in within the same tab) the app opens on the Brokers page instead.
+ */
+export function handOffBrokerLoginToOpener(): boolean {
+  const result = readBrokerLoginResult(window.location.search);
+  if (!result) return false;
+  try {
+    const opener = window.opener as Window | null;
+    if (!opener || opener.closed || opener === window) return false;
+    opener.postMessage({ type: BROKER_LOGIN_MESSAGE, ...result }, window.location.origin);
+    window.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Reads and clears the login result from the address bar. */
+export function takeBrokerLoginResult(): BrokerLoginResult | null {
+  const result = readBrokerLoginResult(window.location.search);
+  if (!result) return null;
+  const params = new URLSearchParams(window.location.search);
   ['broker_login', 'broker', 'reason'].forEach((k) => params.delete(k));
   const query = params.toString();
   window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);

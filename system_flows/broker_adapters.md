@@ -111,6 +111,8 @@ Unchanged payload (`upstox_place_order_v3.md`); the token still comes from the U
 
 The app shows a banner on every screen when `needs_login` is true, with a button to the Brokers page.
 
+**After a broker login** the browser returns to the UI with `?broker=<id>&broker_login=connected|failed&reason=` (Upstox from UpstoxLogin at `/logedin`, Kite from `/backtestapp/api/brokers/kite/callback`). The default return is `/backtest-ui/` (override with `BROKER_LOGIN_RETURN_URL`); it must not be `/`, because nginx answers `/` with a 301 that drops the query. A login tab opened from the Brokers page (Upstox) posts the result to the tab that opened it and closes; otherwise (Kite logs in within the same tab) the app opens on the Brokers page and shows the result.
+
 **Secrets never reach the browser.** Broker responses blank every secret field and the access token, and list saved secrets in `secrets_set` (plus `connected`, `token_status`, and for Zerodha/Groww `session`). A blank secret on update keeps the stored value. Zerodha and Groww secrets (`api_secret`, Groww `api_key`, `totp_secret`) are AES-256-GCM encrypted at rest with `BROKER_CREDENTIALS_KEY` (32 bytes, base64 or hex; stored as `enc:v1:...`). Without the key they are stored plain and a warning is logged. Upstox secrets stay plain because UpstoxLogin reads them from Mongo. Losing or changing the key means users re-enter their keys.
 
 Set `BROKER_STATIC_IPS` (configmap `common-env`) to the NAT gateway EIP and `BROKER_CREDENTIALS_KEY` (secret `moneymaker-secrets`, e.g. `openssl rand -base64 32`) before going live; both are optional in the manifest.
