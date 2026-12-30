@@ -638,6 +638,7 @@ services:
       BACKTEST_APP_URL: /backtestapp
       BACKTEST_TRADE_URL: /api/trades
       BACKTEST_SERVICE_TOKEN: backtest-internal-service-token
+      PLACEORDER_CALLER_TOKENS: strategies:dev-placeorder-strategies-token
     volumes:
       - ./shared/redis_operations:/app/redis_utils/redis_operations:ro
       - ./shared/AuthorisedUpstox/AuthoriseUpstoxClient.js:/app/redis_utils/AuthoriseUpstoxClient.js:ro
@@ -756,6 +757,8 @@ services:
       TARGET_GROUP_ID: msb_strategy_group
       SHARED_DIR: /shared
       PLACEORDER_API: http://placeorder
+      PLACEORDER_CALLER_NAME: strategies
+      PLACEORDER_CALLER_TOKEN: dev-placeorder-strategies-token
     volumes:
       - ./shared/redis_operations:/app/redis_utils/redis_operations:ro
       - ./shared/Accounts/account_utils.js:/app/redis_utils/account_utils.js:ro
@@ -782,6 +785,8 @@ services:
       TARGET_GROUP_ID: backtest_msb_strategy_group
       SHARED_DIR: /shared
       PLACEORDER_API: http://placeorder
+      PLACEORDER_CALLER_NAME: strategies
+      PLACEORDER_CALLER_TOKEN: dev-placeorder-strategies-token
     volumes:
       - ./shared/redis_operations:/app/redis_utils/redis_operations:ro
       - ./shared/Accounts/account_utils.js:/app/redis_utils/account_utils.js:ro
@@ -808,6 +813,8 @@ services:
       TARGET_GROUP_ID: msb_pts_strategy_group
       SHARED_DIR: /shared
       PLACEORDER_API: http://placeorder
+      PLACEORDER_CALLER_NAME: strategies
+      PLACEORDER_CALLER_TOKEN: dev-placeorder-strategies-token
     volumes:
       - ./shared/redis_operations:/app/redis_utils/redis_operations:ro
       - ./shared/Accounts/account_utils.js:/app/redis_utils/account_utils.js:ro
@@ -834,6 +841,8 @@ services:
       TARGET_GROUP_ID: backtest_msb_pts_strategy_group
       SHARED_DIR: /shared
       PLACEORDER_API: http://placeorder
+      PLACEORDER_CALLER_NAME: strategies
+      PLACEORDER_CALLER_TOKEN: dev-placeorder-strategies-token
     volumes:
       - ./shared/redis_operations:/app/redis_utils/redis_operations:ro
       - ./shared/Accounts/account_utils.js:/app/redis_utils/account_utils.js:ro
@@ -863,6 +872,8 @@ services:
       TARGET_GROUP_ID: liquidity_sweep_strategy_group
       SHARED_DIR: /shared
       PLACEORDER_API: http://placeorder
+      PLACEORDER_CALLER_NAME: strategies
+      PLACEORDER_CALLER_TOKEN: dev-placeorder-strategies-token
       GET_OHLC_API: http://get-ohlc
       SWEEP_LOG_API: http://backtest-app
       BACKTEST_SERVICE_TOKEN: backtest-internal-service-token
@@ -896,6 +907,8 @@ services:
       TARGET_GROUP_ID: backtest_liquidity_sweep_strategy_group
       SHARED_DIR: /shared
       PLACEORDER_API: http://placeorder
+      PLACEORDER_CALLER_NAME: strategies
+      PLACEORDER_CALLER_TOKEN: dev-placeorder-strategies-token
       GET_OHLC_API: http://get-ohlc
       SWEEP_LOG_API: http://backtest-app
       BACKTEST_SERVICE_TOKEN: backtest-internal-service-token

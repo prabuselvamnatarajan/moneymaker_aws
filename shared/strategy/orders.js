@@ -246,6 +246,17 @@ export function classifyPlaceOrderAttempt({ status, headers, error } = {}) {
     return { ok: false, retry: status >= 500 && retrySafe, reason: `HTTP ${status}` };
 }
 
+/**
+ * placeorder only accepts known services. Each strategy service sends its
+ * caller name and token from PLACEORDER_CALLER_NAME / PLACEORDER_CALLER_TOKEN.
+ */
+export function placeOrderHeaders(env = process.env) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (env.PLACEORDER_CALLER_NAME) headers['X-Service-Name'] = env.PLACEORDER_CALLER_NAME;
+    if (env.PLACEORDER_CALLER_TOKEN) headers['X-Service-Token'] = env.PLACEORDER_CALLER_TOKEN;
+    return headers;
+}
+
 export async function placeOrderHttp(requestBody, retries = 1, { timeoutMs = PLACEORDER_HTTP_TIMEOUT_MS } = {}) {
     if (!requestBody || requestBody.quantity <= 0) {
         logger.warn('Order quantity is zero or negative, skipping order trigger.');
@@ -263,6 +274,7 @@ export async function placeOrderHttp(requestBody, retries = 1, { timeoutMs = PLA
         try {
             if (axiosClient) {
                 const res = await axiosClient.post(placeOrderApi, requestBody, {
+                    headers: placeOrderHeaders(),
                     timeout: timeoutMs,
                     validateStatus: () => true,
                 });
@@ -272,7 +284,7 @@ export async function placeOrderHttp(requestBody, retries = 1, { timeoutMs = PLA
             } else {
                 const res = await fetch(placeOrderApi, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: placeOrderHeaders(),
                     body: JSON.stringify(requestBody),
                     signal: AbortSignal.timeout(timeoutMs),
                 });

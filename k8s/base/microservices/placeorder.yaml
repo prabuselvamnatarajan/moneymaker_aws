@@ -98,6 +98,14 @@ spec:
                 secretKeyRef:
                   name: moneymaker-secrets
                   key: BACKTEST_SERVICE_TOKEN
+            # Callers allowed to place orders, as name:token pairs.
+            - name: PLACEORDER_STRATEGIES_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: PLACEORDER_STRATEGIES_TOKEN
+            - name: PLACEORDER_CALLER_TOKENS
+              value: 'strategies:$(PLACEORDER_STRATEGIES_TOKEN)'
           resources:
             requests:
               cpu: 100m

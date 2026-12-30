@@ -192,5 +192,36 @@ class PublicRoutes(unittest.TestCase):
         self.assertEqual(public_proxy_targets(conf) & set(INTERNAL_ONLY_UPSTREAMS), {"placeorder"})
 
 
+def container_env(workload):
+    env = {}
+    for c in workload["spec"]["template"]["spec"]["containers"]:
+        for e in c.get("env", []):
+            env[e["name"]] = e
+    return env
+
+
+class OrderCallers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workloads = {d["metadata"]["name"]: d for d in build_prod() if d["kind"] == "Deployment"}
+
+    def test_tc_infra_012_placeorder_requires_caller_tokens_from_the_secret(self):
+        env = container_env(self.workloads["placeorder"])
+        self.assertEqual(env["PLACEORDER_STRATEGIES_TOKEN"]["valueFrom"]["secretKeyRef"]["key"], "PLACEORDER_STRATEGIES_TOKEN")
+        self.assertEqual(env["PLACEORDER_CALLER_TOKENS"]["value"], "strategies:$(PLACEORDER_STRATEGIES_TOKEN)")
+
+    def test_tc_infra_013_every_order_caller_sends_its_token(self):
+        callers = [n for n, w in self.workloads.items() if "PLACEORDER_API" in container_env(w)]
+        self.assertTrue(callers)
+        for name in callers:
+            env = container_env(self.workloads[name])
+            self.assertEqual(env.get("PLACEORDER_CALLER_NAME", {}).get("value"), "strategies", name)
+            self.assertEqual(env["PLACEORDER_CALLER_TOKEN"]["valueFrom"]["secretKeyRef"]["key"], "PLACEORDER_STRATEGIES_TOKEN", name)
+
+    def test_tc_infra_014_prod_deploy_refuses_to_run_without_the_token(self):
+        required = re.search(r'^REQUIRED_SECRET_KEYS="([^"]*)"', read("scripts/aws/deploy-prod.sh"), re.M).group(1).split()
+        self.assertIn("PLACEORDER_STRATEGIES_TOKEN", required)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

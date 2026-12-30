@@ -88,6 +88,14 @@ spec:
                 configMapKeyRef:
                   name: common-env
                   key: PLACEORDER_API
+            # placeorder only accepts known callers (MicroServices/Orders/placeOrders/callerAuth.js).
+            - name: PLACEORDER_CALLER_NAME
+              value: 'strategies'
+            - name: PLACEORDER_CALLER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: PLACEORDER_STRATEGIES_TOKEN
           resources:
             requests:
               cpu: 100m
