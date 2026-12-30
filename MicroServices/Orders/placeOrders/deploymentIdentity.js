@@ -19,6 +19,9 @@ export const IDENTITY_FIELDS = Object.freeze([
     'isTest',
 ]);
 
+/** Caller name placeorder gives the strategy gateway (see PLACEORDER_CALLER_TOKENS). */
+export const STRATEGY_GATEWAY_CALLER = 'strategy-gateway';
+
 function httpError(statusCode, message) {
     const err = new Error(message);
     err.statusCode = statusCode;
@@ -66,7 +69,7 @@ async function readActiveStrategies(client, key) {
  * running for that symbol and mode.
  */
 export function createDeploymentIdentity(getRedisClient) {
-    return async function resolveDeploymentIdentity(strategyDetails = {}) {
+    return async function resolveDeploymentIdentity(strategyDetails = {}, { caller, instrumentToken } = {}) {
         const deploymentId = String(strategyDetails.deployment_id || '').trim();
         const key = deploymentCacheKey(strategyDetails);
         if (!deploymentId || !key) {
@@ -77,6 +80,23 @@ export function createDeploymentIdentity(getRedisClient) {
         const record = active.find((d) => String(d?.deployment_id) === deploymentId);
         if (!record) {
             throw httpError(403, `Forbidden: deployment ${deploymentId} is not running for ${key.split(':').slice(1).join(' ')}`);
+        }
+        // Studio (user-written) strategies only ever trade through the
+        // strategy gateway, and only on a symbol marked tradable; nothing
+        // else may place orders for them or for any other symbol.
+        const isSdk = record.kind === 'sdk';
+        if (isSdk !== (caller === STRATEGY_GATEWAY_CALLER)) {
+            throw httpError(403, `Forbidden: ${caller || 'this caller'} cannot place orders for deployment ${deploymentId}`);
+        }
+        if (isSdk) {
+            const symbol = key.split(':')[2];
+            const entry = Array.isArray(record.symbols) ? record.symbols.find((x) => String(x?.symbol).toUpperCase() === symbol) : null;
+            if (!entry || entry.tradable !== true) {
+                throw httpError(403, `Forbidden: ${symbol} is not tradable for deployment ${deploymentId}`);
+            }
+            if (String(instrumentToken || '') !== String(entry.instrument_token || '')) {
+                throw httpError(403, `Forbidden: instrument does not match ${symbol} for deployment ${deploymentId}`);
+            }
         }
         const resolved = { ...strategyDetails };
         for (const field of IDENTITY_FIELDS) {

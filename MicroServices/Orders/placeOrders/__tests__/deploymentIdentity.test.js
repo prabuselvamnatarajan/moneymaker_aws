@@ -60,3 +60,32 @@ describe('order identity comes from the running deployment', () => {
         assert.equal(out.user_id, 'owner');
     });
 });
+
+describe('Studio deployments trade only through the gateway, on tradable symbols', () => {
+    const sdk = {
+        ...running, deployment_id: 'dep9', kind: 'sdk',
+        symbols: [
+            { symbol: 'RELIANCE', instrument_token: 'NSE_EQ|R', tradable: true },
+            { symbol: 'TCS', instrument_token: 'NSE_EQ|T', tradable: false },
+        ],
+    };
+    const gw = { caller: 'strategy-gateway', instrumentToken: 'NSE_EQ|R' };
+
+    it('TC-SEC-021: the gateway can place on the tradable symbol', async () => {
+        const out = await setup({ activeStrategies: [sdk] })({ deployment_id: 'dep9', symbol: 'RELIANCE', user_id: 'x' }, gw);
+        assert.equal(out.user_id, 'owner');
+    });
+
+    it('TC-SEC-022: no other caller may place for a Studio deployment, and the gateway may not place for built-in ones', async () => {
+        await assert.rejects(setup({ activeStrategies: [sdk] })({ deployment_id: 'dep9', symbol: 'RELIANCE' }, { caller: 'strategies', instrumentToken: 'NSE_EQ|R' }), (e) => e.statusCode === 403);
+        await assert.rejects(setup({ activeStrategies: [running] })({ deployment_id: 'dep1', symbol: 'RELIANCE' }, gw), (e) => e.statusCode === 403);
+    });
+
+    it('TC-SEC-023: a watched-only symbol or a swapped instrument is refused', async () => {
+        const redis = createFakeRedis();
+        redis.data.set('strategies:live:TCS', JSON.stringify({ activeStrategies: [sdk] }));
+        const resolve = createDeploymentIdentity(async () => redis);
+        await assert.rejects(resolve({ deployment_id: 'dep9', symbol: 'TCS' }, { caller: 'strategy-gateway', instrumentToken: 'NSE_EQ|T' }), /not tradable/);
+        await assert.rejects(setup({ activeStrategies: [sdk] })({ deployment_id: 'dep9', symbol: 'RELIANCE' }, { caller: 'strategy-gateway', instrumentToken: 'NSE_EQ|T' }), /instrument does not match/);
+    });
+});

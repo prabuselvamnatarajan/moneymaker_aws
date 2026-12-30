@@ -131,7 +131,7 @@ app.post('/', async (req, res) => {
 
     try {
         // Account, user and mode come from the running deployment, not the caller.
-        strategy_details = await resolveDeploymentIdentity(strategy_details);
+        strategy_details = await resolveDeploymentIdentity(strategy_details, { caller: auth.caller, instrumentToken: body.instrument_token });
         body.strategy_details = strategy_details;
 
         console.log(`Order from ${auth.caller}:`, body);
