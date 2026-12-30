@@ -318,7 +318,8 @@ test.describe('Strategies', () => {
     const res = await apiRequest(request, accessToken).patch(`/strategies/${strategy._id}`, {
       data: {},
     });
-    await expectStatus(res, 500);
+    // A request with nothing to change is the caller's mistake: 400, not 500.
+    await expectStatus(res, 400);
     await expectMessageContains(res, 'No valid fields provided for update');
   });
 

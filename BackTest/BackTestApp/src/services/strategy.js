@@ -145,19 +145,16 @@ export const updateStrategy = async (userId, id, updateData = {}, isAdmin = fals
 };
 
 /**
- * Soft delete while any deployment still depends on the strategy (another
- * user's, or a RUNNING / SCHEDULED one): those keep running on it, and nobody
- * can start new ones. Otherwise the owner's stopped deployments and records
- * are removed as before.
+ * Soft delete while another user has deployed the strategy: their running
+ * deployments keep running on it and their records stay, but nobody can
+ * start new ones. When only the owner's own deployments use it, the owner's
+ * deployments and records are removed as before.
  */
 async function hasDependentDeployments(strategy) {
   const Deployment = mongoose.model("Deployment");
   const count = await Deployment.countDocuments({
     strategy_id: strategy._id,
-    $or: [
-      { user_id: { $ne: strategy.user_id } },
-      { current_status: { $in: ["RUNNING", "SCHEDULED"] } },
-    ],
+    user_id: { $ne: strategy.user_id },
   });
   return count > 0;
 }

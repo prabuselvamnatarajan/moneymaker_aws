@@ -174,7 +174,7 @@ describe("strategy service enforces access", () => {
     assert.deepEqual({ v: applied.visibility, s: applied.share_source }, { v: "PRIVATE", s: false });
   });
 
-  it("TC-SACC-006b: deleting a strategy another user runs soft-deletes it and keeps their deployment", async () => {
+  it("TC-SACC-006b: deleting a strategy another user has deployed soft-deletes it and keeps their deployment", async () => {
     const events = audits();
     const s = strat({ visibility: "PUBLIC" });
     let saved = false;
@@ -189,7 +189,7 @@ describe("strategy service enforces access", () => {
     assert.equal(out.visibility, "PRIVATE");
     assert.equal(saved, true);
     assert.equal(deletedDeployments, false);
-    assert.deepEqual(countQuery.$or[0], { user_id: { $ne: ownerId } });
+    assert.deepEqual(countQuery.user_id, { $ne: ownerId });
     assert.equal(events[0].action, "strategy.soft_delete");
   });
 });
