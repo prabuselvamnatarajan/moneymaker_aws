@@ -38,6 +38,11 @@ export function extractSymbol(data, rawKey = '') {
 }
 
 export function resolvePartitionKey(symbol, strategyOrDeploymentId, isTestMode) {
+  // A Studio deployment watches several symbols; keying by deployment keeps
+  // all of its events on one partition, in order, for the strategy gateway.
+  if (typeof strategyOrDeploymentId === 'object' && strategyOrDeploymentId?.kind === 'sdk' && strategyOrDeploymentId?.deployment_id) {
+    return String(strategyOrDeploymentId.deployment_id);
+  }
   const deploymentId = typeof strategyOrDeploymentId === 'object'
     ? strategyOrDeploymentId?.deployment_id
     : strategyOrDeploymentId;
@@ -121,7 +126,8 @@ export function filterStrategiesForMessage(strategies, isBackTest, data, isTimef
   if (isTimeframeTopic === true) {
     matching = matching.filter(s => (s.data_mode || 'timeframe') !== 'tick');
   } else if (isTimeframeTopic === false) {
-    matching = matching.filter(s => s.data_mode === 'tick' || !s.data_mode);
+    // Studio strategies with ticks on run in 'hybrid' mode and need both.
+    matching = matching.filter(s => s.data_mode === 'tick' || !s.data_mode || (s.kind === 'sdk' && s.data_mode === 'hybrid'));
   }
 
   if (!isBackTest) return matching;

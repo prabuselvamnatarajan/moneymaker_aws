@@ -6,6 +6,7 @@ import {
     buildMessagePayload,
     resolvePartitionKey,
     filterBacktestStrategies,
+    filterStrategiesForMessage,
 } from '../topicRoutingHelper.js';
 
 describe('StrategyChooserConsumer Topic Routing & Payload Construction Tests (Real Codebase)', () => {
@@ -72,4 +73,21 @@ describe('StrategyChooserConsumer Topic Routing & Payload Construction Tests (Re
         // Missing deployment_id returns empty array
         assert.deepEqual(filterBacktestStrategies(strategies, {}), []);
     });
+});
+
+describe('Studio (sdk) deployments', () => {
+  const sdk = { name: 'user_strategy', kind: 'sdk', deployment_id: 'dep1', data_mode: 'hybrid' };
+  const legacyHybrid = { name: 'msb', deployment_id: 'dep2', data_mode: 'hybrid' };
+
+  it('TC-ROUTE-SDK-001: keys every symbol of a Studio deployment by its deployment id', () => {
+    assert.equal(resolvePartitionKey('NIFTY', sdk, false), 'dep1');
+    assert.equal(resolvePartitionKey('BANKNIFTY', sdk, true), 'dep1');
+    assert.equal(resolvePartitionKey('NIFTY', legacyHybrid, false), 'NIFTY');
+  });
+
+  it('TC-ROUTE-SDK-002: a Studio deployment with ticks on gets both tick and candle messages', () => {
+    assert.deepEqual(filterStrategiesForMessage([sdk, legacyHybrid], false, {}, false), [sdk]);
+    assert.deepEqual(filterStrategiesForMessage([sdk, legacyHybrid], false, {}, true), [sdk, legacyHybrid]);
+    assert.deepEqual(filterStrategiesForMessage([{ ...sdk, data_mode: 'timeframe' }], false, {}, false), []);
+  });
 });
