@@ -543,6 +543,9 @@ RUNNERS_PATH="$ROOT/k8s/strategy-runners/overlays/$OVERLAY"
 log "Applying strategy-runners namespace: $RUNNERS_PATH"
 kubectl apply -k "$RUNNERS_PATH"
 
+# Jobs are immutable; drop the finished Kafka ACL job so this deploy re-runs it.
+kubectl -n "$NAMESPACE" delete job kafka-acls --ignore-not-found >/dev/null 2>&1 || true
+
 log "Applying kustomize overlay: $OVERLAY"
 kubectl apply -k "$OVERLAY_PATH"
 patch_ingress_class

@@ -20,6 +20,8 @@ const INDEX_REFRESH_MS = Number(process.env.SYMBOL_CONTROL_INDEX_REFRESH_MS || 1
 const RESOLVE_THROTTLE_MS = Number(process.env.SYMBOL_CONTROL_RESOLVE_THROTTLE_MS || 5000);
 
 const kafka = new Kafka({
+  // SASL/SCRAM login in k8s (KAFKA_SASL_*); none for local runs.
+  ...(process.env.KAFKA_SASL_USERNAME ? { sasl: { mechanism: 'scram-sha-512', username: process.env.KAFKA_SASL_USERNAME, password: process.env.KAFKA_SASL_PASSWORD || '' } } : {}),
   clientId: 'deployment-symbol-resolver',
   brokers: KAFKA_BROKERS,
   retry: { initialRetryTime: 300, retries: 20 },

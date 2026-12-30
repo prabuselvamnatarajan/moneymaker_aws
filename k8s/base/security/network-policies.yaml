@@ -116,3 +116,29 @@ spec:
       ports:
         - port: 6379
           protocol: TCP
+---
+# ZooKeeper has no authentication and holds Kafka's SCRAM credentials and
+# ACLs, so only the Kafka brokers may reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zookeeper-ingress
+  namespace: moneymaker
+  labels:
+    app.kubernetes.io/part-of: moneymaker
+spec:
+  podSelector:
+    matchLabels:
+      app: zookeeper
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: ["kafka-broker-1", "kafka-broker-2", "kafka-broker-3"]
+      ports:
+        - port: 2181
+          protocol: TCP

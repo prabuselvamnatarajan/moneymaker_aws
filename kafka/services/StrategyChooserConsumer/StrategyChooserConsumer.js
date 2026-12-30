@@ -32,6 +32,8 @@ const BACKTEST_TOPIC = process.env.BACKTEST_TOPIC || 'backtest-stream-data';
 const KAFKA_NUM_PARTITIONS = parseInt(process.env.KAFKA_NUM_PARTITIONS || '50', 10);
 
 const kafka = new Kafka({
+  // SASL/SCRAM login in k8s (KAFKA_SASL_*); none for local runs.
+  ...(process.env.KAFKA_SASL_USERNAME ? { sasl: { mechanism: 'scram-sha-512', username: process.env.KAFKA_SASL_USERNAME, password: process.env.KAFKA_SASL_PASSWORD || '' } } : {}),
   clientId: 'stock-app',
   brokers: KAFKA_BROKERS,
   retry: {

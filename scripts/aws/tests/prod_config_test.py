@@ -435,5 +435,74 @@ class SecretsRedis(unittest.TestCase):
             self.assertIn(key, required)
 
 
+KAFKA_ROLES = {"mm-strategy": "KAFKA_STRATEGY_PASSWORD", "mm-gateway": "KAFKA_GATEWAY_PASSWORD", "mm-platform": "KAFKA_PLATFORM_PASSWORD"}
+
+
+class KafkaAuth(unittest.TestCase):
+    """Phase 6b: Kafka needs a SASL/SCRAM login and every principal is limited by ACLs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = build_prod()
+        cls.workloads = {d["metadata"]["name"]: d for d in cls.docs if d["kind"] in ("Deployment", "StatefulSet", "Job")}
+        cls.policies = {d["metadata"]["name"]: d["spec"] for d in cls.docs if d["kind"] == "NetworkPolicy"}
+        cls.script = next(d for d in cls.docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "kafka-acls")["data"]["kafka-acls.sh"]
+
+    def test_tc_sec_032_brokers_accept_only_sasl_and_deny_by_default(self):
+        for i in (1, 2, 3):
+            env = {k: v.get("value") for k, v in container_env(self.workloads[f"kafka-broker-{i}"]).items()}
+            self.assertEqual(env["KAFKA_CFG_LISTENERS"], "SASL_PLAINTEXT://0.0.0.0:9092")
+            self.assertEqual(env["KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP"], "SASL_PLAINTEXT:SASL_PLAINTEXT")
+            self.assertEqual(env["KAFKA_CFG_SASL_ENABLED_MECHANISMS"], "SCRAM-SHA-512")
+            self.assertEqual(env["KAFKA_CFG_AUTHORIZER_CLASS_NAME"], "kafka.security.authorizer.AclAuthorizer")
+            self.assertEqual(env["KAFKA_CFG_ALLOW_EVERYONE_IF_NO_ACL_FOUND"], "false")
+            self.assertEqual(env["KAFKA_CFG_SUPER_USERS"], "User:mm-broker")
+            self.assertNotIn("ALLOW_PLAINTEXT_LISTENER", env)
+            self.assertNotIn("PLAINTEXT://", env["KAFKA_CFG_ADVERTISED_LISTENERS"].replace("SASL_PLAINTEXT://", ""))
+
+    def test_tc_sec_033_every_kafka_client_logs_in_with_its_role(self):
+        clients = {n: w for n, w in self.workloads.items() if "KAFKA_BROKERS" in container_env(w)}
+        self.assertIn("strategy-gateway", clients)
+        for name, w in clients.items():
+            env = container_env(w)
+            role = env["KAFKA_SASL_USERNAME"]["value"]
+            expected = "mm-strategy" if ("msb" in name or "liquidity-sweep" in name) else "mm-gateway" if name == "strategy-gateway" else "mm-platform"
+            self.assertEqual(role, expected, name)
+            self.assertEqual(env["KAFKA_SASL_PASSWORD"]["valueFrom"]["secretKeyRef"]["key"], KAFKA_ROLES[role], name)
+
+    def test_tc_sec_034_acls_grant_strategies_and_gateway_read_only(self):
+        lines = [l for l in self.script.splitlines() if l.startswith("acl ") or l.strip().startswith("acl ")]
+        strategy = [l for l in lines if "User:mm-strategy" in l]
+        gateway = [l for l in lines if "User:mm-gateway" in l]
+        for l in strategy + gateway:
+            ops = set(re.findall(r"--operation (\w+)", l))
+            self.assertTrue(ops <= {"Read", "Describe"}, l)
+            self.assertNotIn("--topic '*'", l)
+            self.assertNotIn("--cluster", l)
+        self.assertTrue(any("user_strategy_live_data" in l for l in self.script.splitlines() if "mm-gateway" in l or "for t in user_strategy" in l))
+        self.assertIn("--group strategy_gateway_group", self.script)
+
+    def test_tc_sec_035_acl_job_runs_as_the_broker_admin(self):
+        job = self.workloads["kafka-acls"]
+        env = container_env(job)
+        self.assertEqual(env["KAFKA_ADMIN_USER"]["value"], "mm-broker")
+        self.assertEqual(env["KAFKA_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"]["key"], "KAFKA_BROKER_PASSWORD")
+        self.assertIn("delete job kafka-acls", read("scripts/deploy-k8s.sh"))
+
+    def test_tc_sec_036_only_brokers_reach_zookeeper(self):
+        spec = self.policies["zookeeper-ingress"]
+        self.assertEqual(spec["podSelector"]["matchLabels"], {"app": "zookeeper"})
+        (rule,) = spec["ingress"]
+        self.assertEqual(rule["from"][0]["podSelector"]["matchExpressions"][0]["values"], ["kafka-broker-1", "kafka-broker-2", "kafka-broker-3"])
+        for name, w in self.workloads.items():
+            for c in w["spec"]["template"]["spec"].get("initContainers", []):
+                self.assertNotIn("zookeeper:2181", " ".join(c.get("command", []) + c.get("args", [])), name)
+
+    def test_tc_sec_037_prod_deploy_requires_the_kafka_passwords(self):
+        required = re.search(r'^REQUIRED_SECRET_KEYS="([^"]*)"', read("scripts/aws/deploy-prod.sh"), re.M).group(1).split()
+        for key in ("KAFKA_BROKER_PASSWORD", "KAFKA_PLATFORM_PASSWORD", "KAFKA_STRATEGY_PASSWORD", "KAFKA_GATEWAY_PASSWORD"):
+            self.assertIn(key, required)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

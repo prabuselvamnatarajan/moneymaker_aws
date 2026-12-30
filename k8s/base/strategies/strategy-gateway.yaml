@@ -92,6 +92,13 @@ spec:
                 configMapKeyRef:
                   name: common-env
                   key: KAFKA_BROKERS
+            - name: KAFKA_SASL_USERNAME
+              value: mm-gateway
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: KAFKA_GATEWAY_PASSWORD
             - name: PLACEORDER_API
               valueFrom:
                 configMapKeyRef:

@@ -34,6 +34,8 @@ const MONGO_DB = process.env.MONGO_DB || 'BacktestApp';
 const UNREALISED_WRITE_THROTTLE_MS = Number(process.env.UNREALISED_WRITE_THROTTLE_MS || 2000);
 
 const kafka = new Kafka({
+  // SASL/SCRAM login in k8s (KAFKA_SASL_*); none for local runs.
+  ...(process.env.KAFKA_SASL_USERNAME ? { sasl: { mechanism: 'scram-sha-512', username: process.env.KAFKA_SASL_USERNAME, password: process.env.KAFKA_SASL_PASSWORD || '' } } : {}),
   clientId: 'position-tracker',
   brokers: KAFKA_BROKERS,
   retry: { initialRetryTime: 300, retries: 20 },

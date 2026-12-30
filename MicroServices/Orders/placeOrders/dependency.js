@@ -21,6 +21,8 @@ const LEDGER_TIMEOUT_MS = Number(process.env.LEDGER_TIMEOUT_MS) || 5000;
 const FUNDS_TIMEOUT_MS = Number(process.env.FUNDS_TIMEOUT_MS) || 2000;
 
 const kafka = new Kafka({
+    // SASL/SCRAM login in k8s (KAFKA_SASL_*); none for local runs.
+    ...(process.env.KAFKA_SASL_USERNAME ? { sasl: { mechanism: 'scram-sha-512', username: process.env.KAFKA_SASL_USERNAME, password: process.env.KAFKA_SASL_PASSWORD || '' } } : {}),
     clientId: 'stock-app',
     brokers: KAFKA_BROKERS,
     retry: {

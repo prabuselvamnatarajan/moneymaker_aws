@@ -42,7 +42,7 @@ spec:
           args:
             - |
               set -e
-              for h in zookeeper:2181 kafka-broker-1:9092 kafka-broker-2:9092 kafka-broker-3:9092 redis:6379 get-ohlc:80 backtest-app:80; do
+              for h in kafka-broker-1:9092 kafka-broker-2:9092 kafka-broker-3:9092 redis:6379 get-ohlc:80 backtest-app:80; do
                 host="${h%%:*}"; port="${h##*:}"
                 echo "Waiting for $host:$port..."
                 until nc -z "$host" "$port"; do sleep 2; done
@@ -70,6 +70,13 @@ spec:
                 configMapKeyRef:
                   name: common-env
                   key: KAFKA_BROKERS
+            - name: KAFKA_SASL_USERNAME
+              value: mm-strategy
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: KAFKA_STRATEGY_PASSWORD
             - name: KAFKA_NUM_PARTITIONS
               valueFrom:
                 configMapKeyRef:

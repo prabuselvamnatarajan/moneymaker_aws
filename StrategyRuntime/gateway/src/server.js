@@ -69,7 +69,7 @@ export async function main(env = process.env) {
     },
   });
 
-  const kafka = new Kafka({ clientId: 'strategy-gateway', brokers: required('KAFKA_BROKERS').split(',') });
+  const kafka = new Kafka({ ...(env.KAFKA_SASL_USERNAME ? { sasl: { mechanism: 'scram-sha-512', username: env.KAFKA_SASL_USERNAME, password: env.KAFKA_SASL_PASSWORD || '' } } : {}), clientId: 'strategy-gateway', brokers: required('KAFKA_BROKERS').split(',') });
   const consumer = kafka.consumer({ groupId: env.GATEWAY_GROUP_ID || 'strategy_gateway_group', sessionTimeout: 30_000 });
   await consumer.connect();
   for (const topic of TOPICS) await consumer.subscribe({ topic, fromBeginning: false });
