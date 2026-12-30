@@ -48,6 +48,7 @@ resources:
   - strategies/msb-pts-strategy-backtest.yaml
   - strategies/liquidity-sweep-strategy.yaml
   - strategies/liquidity-sweep-strategy-backtest.yaml
+  - strategies/strategy-gateway.yaml
   - scheduled/appinit.yaml
   - scheduled/exporttofile.yaml
   - scheduled/mongo-express.yaml

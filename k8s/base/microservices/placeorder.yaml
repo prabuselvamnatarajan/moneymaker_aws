@@ -104,8 +104,13 @@ spec:
                 secretKeyRef:
                   name: moneymaker-secrets
                   key: PLACEORDER_STRATEGIES_TOKEN
+            - name: PLACEORDER_GATEWAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: PLACEORDER_GATEWAY_TOKEN
             - name: PLACEORDER_CALLER_TOKENS
-              value: 'strategies:$(PLACEORDER_STRATEGIES_TOKEN)'
+              value: 'strategies:$(PLACEORDER_STRATEGIES_TOKEN),strategy-gateway:$(PLACEORDER_GATEWAY_TOKEN)'
           resources:
             requests:
               cpu: 100m

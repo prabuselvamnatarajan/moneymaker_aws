@@ -260,6 +260,7 @@ register_full_jobs() {
   add_job strategy ./kafka/services/Strategies/liquidity_sweep liquidity-sweep-strategy:latest
 
   add_job runner ./StrategyRuntime/runner strategy-runner:latest
+  add_job plain ./StrategyRuntime/gateway strategy-gateway:latest
 }
 
 if [ "$PROFILE" = "e2e" ]; then

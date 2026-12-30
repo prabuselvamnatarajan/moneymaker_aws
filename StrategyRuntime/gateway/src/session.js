@@ -6,6 +6,14 @@ import { orderCandleEvents } from './ordering.js';
 
 const MAX_CONSECUTIVE_ERRORS = 20;
 
+/** Warm-up ends where the data starts: now, or a backtest's day at 09:15 IST. */
+export function warmupBefore(deployment, now) {
+  if (deployment.strategy_mode === 'BACKTEST' && /^\d{4}-\d{2}-\d{2}$/.test(deployment.backtest_date || '')) {
+    return Date.parse(`${deployment.backtest_date}T09:15:00+05:30`);
+  }
+  return now;
+}
+
 export class DeploymentSession {
   /**
    * @param deployment  trusted record: { deployment_id, user_id, account_id, strategy_mode, symbols: [{ symbol, tradable }], params }
@@ -42,12 +50,18 @@ export class DeploymentSession {
       this.counters = OrderCounters.from(await deps.store.getCounters(deployment.deployment_id));
       const loaded = await this.callRunner(() => deps.runner.load(version.compiled_js, version.compiled_hash));
       if (!loaded) return;
-      const history = await deps.warmup.load({
-        symbols: deployment.symbols.map((s) => s.symbol),
-        requirements: version.requirements,
-        mode: deployment.strategy_mode,
-        before: deps.clock(),
-      });
+      let history;
+      try {
+        history = await deps.warmup.load({
+          symbols: deployment.symbols,
+          requirements: version.requirements,
+          mode: deployment.strategy_mode,
+          before: warmupBefore(deployment, deps.clock()),
+        });
+      } catch (err) {
+        await this.fail('warmup', 'Warm-up history could not be loaded. Try starting it again later.');
+        return;
+      }
       await this.runEvent({
         kind: 'init',
         seq: 'init',

@@ -42,6 +42,7 @@ export async function getRunSpec(deploymentId) {
     strategy_id: String(dep.strategy_id),
     strategy_mode: dep.strategy_mode,
     backtest_run_id: dep.backtest_run_id || "",
+    backtest_date: dep.backtest_date || null,
     symbols: (dep.symbols || []).map((s) => ({
       symbol: s.symbol, instrument_token: s.instrument_token, tradable: Boolean(s.tradable),
     })),

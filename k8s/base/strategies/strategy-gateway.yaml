@@ -1,0 +1,115 @@
+# The strategy gateway: the only trusted path between user-written (Studio)
+# strategies and the platform. It reads market data from Kafka, runs each
+# deployment's code in its own runner pod in the strategy-runners namespace
+# (RBAC: k8s/strategy-runners/base/rbac.yaml), checks every order intent and
+# places orders as caller "strategy-gateway". One replica, Recreate: two
+# gateways would both send each event.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: strategy-gateway
+  labels:
+    app: strategy-gateway
+    app.kubernetes.io/part-of: moneymaker
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: strategy-gateway
+  labels:
+    app: strategy-gateway
+    app.kubernetes.io/part-of: moneymaker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: strategy-gateway
+  template:
+    metadata:
+      labels:
+        app: strategy-gateway
+        app.kubernetes.io/part-of: moneymaker
+        moneymaker.io/order-caller: "true"
+    spec:
+      serviceAccountName: strategy-gateway
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Never runs user code. It only carries the runner image reference,
+        # so the prod overlay's image rewrite reaches RUNNER_IMAGE below
+        # (see the replacements in k8s/overlays/prod/kustomization.yaml).
+        - name: runner-image
+          image: strategy-runner:latest
+          imagePullPolicy: IfNotPresent
+          command: ["node", "-e", "0"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+      containers:
+        - name: gateway
+          image: strategy-gateway:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: RUNNER_IMAGE
+              value: strategy-runner:latest
+            - name: RUNNER_RUNTIME_CLASS
+              value: ""
+            - name: RUNNER_REQUIRE_SANDBOX
+              value: "false"
+            - name: BACKTESTAPP_URL
+              value: http://backtest-app:80
+            - name: STRATEGY_GATEWAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: STRATEGY_GATEWAY_TOKEN
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: REDIS_URL
+            - name: KAFKA_BROKERS
+              valueFrom:
+                configMapKeyRef:
+                  name: common-env
+                  key: KAFKA_BROKERS
+            - name: PLACEORDER_API
+              valueFrom:
+                configMapKeyRef:
+                  name: common-env
+                  key: PLACEORDER_API
+            # Fixed in the gateway's code; placeorder ties Studio deployments to it.
+            - name: PLACEORDER_CALLER_NAME
+              value: strategy-gateway
+            - name: PLACEORDER_CALLER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: PLACEORDER_GATEWAY_TOKEN
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              memory: 512Mi

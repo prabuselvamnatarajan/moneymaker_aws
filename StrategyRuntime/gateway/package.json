@@ -9,5 +9,12 @@
     "start": "node src/server.js",
     "test": "node --test __tests__/*.test.js"
   },
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "dependencies": {
+    "kafkajs": "^2.2.4",
+    "redis": "^5.10.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
 }

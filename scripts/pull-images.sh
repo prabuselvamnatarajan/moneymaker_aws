@@ -165,6 +165,7 @@ msb-strategy:latest
 msb-pts-strategy:latest
 liquidity-sweep-strategy:latest
 strategy-runner:latest
+strategy-gateway:latest
 "
 
 if [ "$PROFILE" = "e2e" ]; then

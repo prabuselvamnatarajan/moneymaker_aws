@@ -216,19 +216,27 @@ class OrderCallers(unittest.TestCase):
     def test_tc_infra_012_placeorder_requires_caller_tokens_from_the_secret(self):
         env = container_env(self.workloads["placeorder"])
         self.assertEqual(env["PLACEORDER_STRATEGIES_TOKEN"]["valueFrom"]["secretKeyRef"]["key"], "PLACEORDER_STRATEGIES_TOKEN")
-        self.assertEqual(env["PLACEORDER_CALLER_TOKENS"]["value"], "strategies:$(PLACEORDER_STRATEGIES_TOKEN)")
+        self.assertEqual(env["PLACEORDER_GATEWAY_TOKEN"]["valueFrom"]["secretKeyRef"]["key"], "PLACEORDER_GATEWAY_TOKEN")
+        self.assertEqual(env["PLACEORDER_CALLER_TOKENS"]["value"],
+                         "strategies:$(PLACEORDER_STRATEGIES_TOKEN),strategy-gateway:$(PLACEORDER_GATEWAY_TOKEN)")
 
     def test_tc_infra_013_every_order_caller_sends_its_token(self):
         callers = [n for n, w in self.workloads.items() if "PLACEORDER_API" in container_env(w)]
         self.assertTrue(callers)
+        # Each caller sends its own name with the token that belongs to it.
+        expected = {"strategies": "PLACEORDER_STRATEGIES_TOKEN", "strategy-gateway": "PLACEORDER_GATEWAY_TOKEN"}
+        self.assertIn("strategy-gateway", callers)
         for name in callers:
             env = container_env(self.workloads[name])
-            self.assertEqual(env.get("PLACEORDER_CALLER_NAME", {}).get("value"), "strategies", name)
-            self.assertEqual(env["PLACEORDER_CALLER_TOKEN"]["valueFrom"]["secretKeyRef"]["key"], "PLACEORDER_STRATEGIES_TOKEN", name)
+            caller = env.get("PLACEORDER_CALLER_NAME", {}).get("value")
+            self.assertIn(caller, expected, name)
+            self.assertEqual(caller == "strategy-gateway", name == "strategy-gateway", name)
+            self.assertEqual(env["PLACEORDER_CALLER_TOKEN"]["valueFrom"]["secretKeyRef"]["key"], expected[caller], name)
 
     def test_tc_infra_014_prod_deploy_refuses_to_run_without_the_token(self):
         required = re.search(r'^REQUIRED_SECRET_KEYS="([^"]*)"', read("scripts/aws/deploy-prod.sh"), re.M).group(1).split()
-        self.assertIn("PLACEORDER_STRATEGIES_TOKEN", required)
+        for key in ("PLACEORDER_STRATEGIES_TOKEN", "PLACEORDER_GATEWAY_TOKEN", "STRATEGY_GATEWAY_TOKEN"):
+            self.assertIn(key, required)
 
 
 class NetworkPolicies(unittest.TestCase):
@@ -322,6 +330,43 @@ class StrategyRunners(unittest.TestCase):
         quota = self.by_kind["ResourceQuota"]["strategy-runners"]["spec"]["hard"]
         self.assertEqual(quota["services"], "0")
         self.assertLessEqual(int(quota["pods"]), 200)
+
+
+class StrategyGateway(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = build_prod()
+        cls.gw = next(d for d in cls.docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "strategy-gateway")
+
+    def test_tc_run_045_prod_gateway_refuses_runners_outside_the_sandbox(self):
+        env = container_env(self.gw)
+        self.assertEqual(env["RUNNER_RUNTIME_CLASS"]["value"], "isolated-sandbox")
+        self.assertEqual(env["RUNNER_REQUIRE_SANDBOX"]["value"], "true")
+
+    def test_tc_run_046_runner_image_follows_the_prod_image_rewrite(self):
+        overlay = os.path.join(ROOT, "k8s/overlays/prod/kustomization.yaml")
+        original = read("k8s/overlays/prod/kustomization.yaml")
+        try:
+            with open(overlay, "a", encoding="utf-8") as f:
+                f.write('\nimages:\n  - name: strategy-runner\n    newName: 1.dkr.ecr/strategy-runner\n    newTag: "sha-t"\n')
+            gw = next(d for d in build_prod() if d["kind"] == "Deployment" and d["metadata"]["name"] == "strategy-gateway")
+        finally:
+            with open(overlay, "w", encoding="utf-8") as f:
+                f.write(original)
+        self.assertEqual(container_env(gw)["RUNNER_IMAGE"]["value"], "1.dkr.ecr/strategy-runner:sha-t")
+
+    def test_tc_run_047_one_gateway_with_its_own_service_account(self):
+        spec = self.gw["spec"]
+        self.assertEqual(spec["replicas"], 1)
+        self.assertEqual(spec["strategy"]["type"], "Recreate")
+        self.assertEqual(spec["template"]["spec"]["serviceAccountName"], "strategy-gateway")
+        hpas = [d for d in self.docs if d["kind"] == "HorizontalPodAutoscaler" and d["spec"]["scaleTargetRef"]["name"] == "strategy-gateway"]
+        self.assertEqual(hpas, [])
+
+    def test_tc_run_048_backtestapp_gets_the_gateway_token_from_the_secret(self):
+        app = next(d for d in self.docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "backtest-app")
+        self.assertEqual(container_env(app)["STRATEGY_GATEWAY_TOKEN"]["valueFrom"]["secretKeyRef"]["key"], "STRATEGY_GATEWAY_TOKEN")
+        self.assertEqual(container_env(self.gw)["STRATEGY_GATEWAY_TOKEN"]["valueFrom"]["secretKeyRef"]["key"], "STRATEGY_GATEWAY_TOKEN")
 
 
 if __name__ == "__main__":

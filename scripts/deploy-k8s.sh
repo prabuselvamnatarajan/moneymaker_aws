@@ -246,6 +246,7 @@ msb-strategy:latest
 msb-pts-strategy:latest
 liquidity-sweep-strategy:latest
 strategy-runner:latest
+strategy-gateway:latest
 "
 
 CUSTOM_IMAGES_E2E="

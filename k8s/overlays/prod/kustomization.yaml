@@ -33,8 +33,40 @@ replacements:
           name: moneymaker
         fieldPaths:
           - metadata.annotations.[alb.ingress.kubernetes.io/certificate-arn]
+  # Runner pods use the same ECR image the images: block (added by
+  # deploy-prod.sh) gives the gateway's runner-image init container.
+  - source:
+      kind: Deployment
+      name: strategy-gateway
+      fieldPath: spec.template.spec.initContainers.[name=runner-image].image
+    targets:
+      - select:
+          kind: Deployment
+          name: strategy-gateway
+        fieldPaths:
+          - spec.template.spec.containers.[name=gateway].env.[name=RUNNER_IMAGE].value
 
 patches:
+  # --- User strategy code runs only inside Nitro Sandbox microVMs in prod ---
+  - target:
+      kind: Deployment
+      name: strategy-gateway
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: strategy-gateway
+      spec:
+        template:
+          spec:
+            containers:
+              - name: gateway
+                env:
+                  - name: RUNNER_RUNTIME_CLASS
+                    value: isolated-sandbox
+                  - name: RUNNER_REQUIRE_SANDBOX
+                    value: "true"
+
   # --- Secrets: never ship the base dev passwords to prod ---
   # moneymaker-secrets is created by deploy-prod.sh from a GitHub secret.
   - target:

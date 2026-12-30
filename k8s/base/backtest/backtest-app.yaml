@@ -124,6 +124,12 @@ spec:
                 secretKeyRef:
                   name: moneymaker-secrets
                   key: BACKTEST_SERVICE_TOKEN
+            # Only the strategy gateway uses /internal/strategy-gateway.
+            - name: STRATEGY_GATEWAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: STRATEGY_GATEWAY_TOKEN
             - name: REDIS_URL
               valueFrom:
                 secretKeyRef:
