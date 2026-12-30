@@ -24,8 +24,8 @@ def read(rel):
         return fh.read()
 
 
-def build_prod():
-    overlay = os.path.join(ROOT, "k8s/overlays/prod")
+def build_prod(rel="k8s/overlays/prod"):
+    overlay = os.path.join(ROOT, rel)
     if shutil.which("kustomize"):
         cmd = ["kustomize", "build", overlay]
     else:
@@ -257,6 +257,63 @@ class NetworkPolicies(unittest.TestCase):
         block = re.search(r'resource "aws_eks_addon" "vpc_cni" \{(.*?)\n\}', tf, re.S).group(1)
         self.assertIn('addon_name                  = "vpc-cni"', block)
         self.assertRegex(block, r'enableNetworkPolicy\s*=\s*"true"')
+
+
+class StrategyRunners(unittest.TestCase):
+    """The namespace where user strategy code runs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = build_prod("k8s/strategy-runners/overlays/prod")
+        cls.by_kind = {}
+        for d in cls.docs:
+            cls.by_kind.setdefault(d["kind"], {})[d["metadata"]["name"]] = d
+
+    def test_tc_run_040_namespace_enforces_restricted_pod_security(self):
+        labels = self.by_kind["Namespace"]["strategy-runners"]["metadata"]["labels"]
+        self.assertEqual(labels["pod-security.kubernetes.io/enforce"], "restricted")
+
+    def test_tc_run_041_runners_have_no_egress_and_only_the_gateway_gets_in(self):
+        deny = self.by_kind["NetworkPolicy"]["default-deny-all"]["spec"]
+        self.assertEqual(deny["podSelector"], {})
+        self.assertEqual(sorted(deny["policyTypes"]), ["Egress", "Ingress"])
+        self.assertNotIn("egress", deny)
+        self.assertNotIn("ingress", deny)
+        allow = self.by_kind["NetworkPolicy"]["runner-ingress-from-gateway"]["spec"]
+        self.assertEqual(allow["policyTypes"], ["Ingress"])
+        sources = [p for rule in allow["ingress"] for p in rule["from"]]
+        self.assertEqual(sources, [{
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "moneymaker"}},
+            "podSelector": {"matchLabels": {"app": "strategy-gateway"}},
+        }])
+        for doc in self.docs:
+            if doc["kind"] == "NetworkPolicy":
+                self.assertNotIn("egress", doc["spec"], "no policy may open egress for runners")
+
+    def test_tc_run_042_gateway_role_is_limited_to_pods_and_secrets_here(self):
+        role = self.by_kind["Role"]["strategy-runner-manager"]
+        self.assertEqual(role["metadata"]["namespace"], "strategy-runners")
+        self.assertEqual(sorted(r for rule in role["rules"] for r in rule["resources"]), ["pods", "secrets"])
+        for rule in role["rules"]:
+            self.assertNotIn("*", rule["verbs"])
+            self.assertNotIn("pods/exec", rule["resources"])
+        self.assertNotIn("ClusterRole", self.by_kind)
+        self.assertNotIn("ClusterRoleBinding", self.by_kind)
+        subjects = self.by_kind["RoleBinding"]["strategy-gateway-manages-runners"]["subjects"]
+        self.assertEqual(subjects, [{"kind": "ServiceAccount", "name": "strategy-gateway", "namespace": "moneymaker"}])
+
+    def test_tc_run_043_prod_runners_use_the_nitro_sandbox_runtime(self):
+        rc = self.by_kind["RuntimeClass"]["isolated-sandbox"]
+        self.assertEqual(rc["handler"], "isolated-sandbox")
+        self.assertEqual(rc["scheduling"]["nodeSelector"], {"eks.amazonaws.com/nitro-sandbox": "true"})
+        tf = read("terraform/prod/sandbox_nodes.tf")
+        self.assertIn("moneymaker.io/strategy-sandbox=true:NoSchedule", tf)
+        self.assertIn('http_put_response_hop_limit = 1', tf)
+
+    def test_tc_run_044_namespace_has_a_quota(self):
+        quota = self.by_kind["ResourceQuota"]["strategy-runners"]["spec"]["hard"]
+        self.assertEqual(quota["services"], "0")
+        self.assertLessEqual(int(quota["pods"]), 200)
 
 
 if __name__ == "__main__":

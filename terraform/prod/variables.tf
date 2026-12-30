@@ -128,3 +128,34 @@ check "node_az_in_vpc" {
     error_message = "node_availability_zone must be one of availability_zones."
   }
 }
+
+# ── Strategy sandbox nodes (user-written strategies) ─────────────────────────
+# Runner pods for user strategies run with runtimeClassName isolated-sandbox
+# (AWS Nitro Sandboxes: one Firecracker microVM per pod). On standard EKS
+# this needs a custom AMI built as described in
+# https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-ami-create-update.html
+# (Amazon Linux 2023 EKS AMI, kernel 6.18.51+, Nitro Sandbox shim and CRI
+# proxy, Firecracker 1.18+, containerd 2 with the isolated-sandbox handler).
+# Leave sandbox_ami_id empty to create no sandbox nodes; the gateway then
+# refuses to start user strategies in prod (RUNNER_REQUIRE_SANDBOX).
+variable "sandbox_ami_id" {
+  description = "Custom Nitro Sandbox AMI for strategy runner nodes. Empty = no sandbox node group."
+  type        = string
+  default     = ""
+}
+
+variable "sandbox_instance_types" {
+  description = "Instance types for sandbox nodes. Must support Nitro Enclaves and match the AMI architecture (x86_64 here, like the runner image)."
+  type        = list(string)
+  default     = ["m7i.large", "m6i.large"]
+}
+
+variable "sandbox_min_size" {
+  type    = number
+  default = 1
+}
+
+variable "sandbox_max_size" {
+  type    = number
+  default = 4
+}

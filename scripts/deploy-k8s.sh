@@ -535,6 +535,13 @@ if [ ! -f "$OVERLAY_PATH/kustomization.yaml" ]; then
   exit 1
 fi
 
+# User strategy runners live in their own namespace (see
+# k8s/strategy-runners/base/kustomization.yaml for why it is separate).
+RUNNERS_PATH="$ROOT/k8s/strategy-runners/overlays/$OVERLAY"
+[ -f "$RUNNERS_PATH/kustomization.yaml" ] || RUNNERS_PATH="$ROOT/k8s/strategy-runners/base"
+log "Applying strategy-runners namespace: $RUNNERS_PATH"
+kubectl apply -k "$RUNNERS_PATH"
+
 log "Applying kustomize overlay: $OVERLAY"
 kubectl apply -k "$OVERLAY_PATH"
 patch_ingress_class

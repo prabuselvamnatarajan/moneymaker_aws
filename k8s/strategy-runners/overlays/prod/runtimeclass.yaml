@@ -1,0 +1,20 @@
+# AWS Nitro Sandboxes, isolated mode: each runner pod gets its own
+# Firecracker microVM on the sandbox node group (terraform/prod/sandbox_nodes.tf).
+# From https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-ami-create-update.html
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: isolated-sandbox
+handler: isolated-sandbox
+overhead:
+  podFixed:
+    memory: 256Mi
+    eks.amazonaws.com/nitro-sandbox: "1"
+scheduling:
+  nodeSelector:
+    eks.amazonaws.com/nitro-sandbox: "true"
+  tolerations:
+    - key: moneymaker.io/strategy-sandbox
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
