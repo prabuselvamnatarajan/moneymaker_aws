@@ -1,3 +1,4 @@
+import { getRuntime } from "../services/studio.js";
 import express from "express";
 import { authenticate } from "../middlewares/authMiddleware.js";
 import {
@@ -46,6 +47,15 @@ router.post("/:id/restart", authenticateOrServiceToken, restartDeploymentControl
 // Monitoring
 router.get("/:id/status", authenticate, getDeploymentStatusController);
 router.get("/:id/logs", authenticate, getDeploymentLogsController);
+router.get("/:id/runtime", authenticate, async (req, res, next) => {
+  try {
+    const data = await getRuntime(req.auth.userId, req.params.id);
+    if (!data) return res.status(404).json({ message: "Deployment not found" });
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
 router.get("/:id/metrics", authenticate, getDeploymentMetricsController);
 router.get("/:id/analysis", authenticate, getDeploymentAnalysisController);
 router.get("/:id/candles", authenticate, getDeploymentCandlesController);

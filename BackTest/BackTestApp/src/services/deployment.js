@@ -1057,7 +1057,10 @@ export const createDeployment = async (userId, deploymentData) => {
     prepared.no_of_lots = 1;
   }
 
-  if (Array.isArray(prepared.timeframes) && prepared.timeframes.length > 0) {
+  if (prepared.strategy_version_id) {
+    // Studio: timeframes were set from the pinned version and already checked
+    // against the SDK's list (which includes 30m, 1h and 1d).
+  } else if (Array.isArray(prepared.timeframes) && prepared.timeframes.length > 0) {
     prepared.timeframes = prepared.timeframes.map(normalizeTimeframe);
   } else if (prepared.timeframe) {
     prepared.timeframes = [normalizeTimeframe(prepared.timeframe)];
