@@ -1,5 +1,7 @@
 import { createClient } from "redis";
 import Broker from "../models/broker.js";
+import { assertBrokerPlatformChangeAllowed } from "./brokerLink.js";
+import { mergeCredentials, validateCredentialFormat } from "./brokerSetup.js";
 import {
   getUpstoxRedisKey,
   getUpstoxTokenStatus,
@@ -187,6 +189,9 @@ export const createBroker = async (userId, brokerData) => {
 
   if (payload.external_broker_id === "upstox") {
     payload.credentials = normalizeUpstoxCredentials({}, payload.credentials || {});
+  } else if (payload.credentials && typeof payload.credentials === "object") {
+    validateCredentialFormat(payload.external_broker_id, payload.credentials);
+    payload.credentials = mergeCredentials(payload.external_broker_id, {}, payload.credentials);
   }
 
   const broker = new Broker(payload);
@@ -282,7 +287,10 @@ export const updateBroker = async (brokerId, userId, isAdmin, updateData) => {
   }
   
   if (updateData.name !== undefined) broker.name = updateData.name;
-  if (updateData.external_broker_id !== undefined) broker.external_broker_id = updateData.external_broker_id;
+  if (updateData.external_broker_id !== undefined && updateData.external_broker_id !== broker.external_broker_id) {
+    await assertBrokerPlatformChangeAllowed(broker._id);
+    broker.external_broker_id = updateData.external_broker_id;
+  }
   if (updateData.credentials !== undefined) {
     const platform = updateData.external_broker_id || broker.external_broker_id;
     if (platform === "upstox") {
@@ -291,10 +299,10 @@ export const updateBroker = async (brokerId, userId, isAdmin, updateData) => {
         updateData.credentials
       );
     } else {
-      broker.credentials = {
-        ...broker.credentials,
-        ...updateData.credentials,
-      };
+      // Blank secrets keep the stored value: the browser never receives secrets.
+      validateCredentialFormat(platform, updateData.credentials);
+      broker.credentials = mergeCredentials(platform, broker.credentials || {}, updateData.credentials);
+      broker.markModified("credentials");
     }
   }
   if (updateData.access_token !== undefined) {

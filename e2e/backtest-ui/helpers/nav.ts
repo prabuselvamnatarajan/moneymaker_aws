@@ -17,7 +17,9 @@ export async function loginViaUI(page: Page, role: 'admin' | 'user' = 'user'): P
   await page.waitForLoadState('domcontentloaded');
   await page
     .waitForResponse(
-      (r) => r.url().includes('/backtestapp/brokers') && r.request().method() === 'GET' && r.ok(),
+      // The broker list is the last loadData call before strategies; /brokers/status
+      // (login reminder banner) answers earlier and must not end the wait.
+      (r) => new URL(r.url()).pathname.replace(/\/$/, '').endsWith('/backtestapp/brokers') && r.request().method() === 'GET' && r.ok(),
       { timeout: 30_000 }
     )
     .catch(() => null);

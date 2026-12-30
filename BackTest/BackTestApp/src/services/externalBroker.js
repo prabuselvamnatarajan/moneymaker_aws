@@ -27,3 +27,16 @@ export const deleteExternalBroker = async (id) => {
   }
   return { message: "External broker deleted successfully" };
 };
+
+/** Platforms the order gateway can route LIVE orders to. Added at startup if missing. */
+export const SUPPORTED_EXTERNAL_BROKER_IDS = ["upstox", "zerodha", "groww"];
+
+export const ensureSupportedExternalBrokers = async () => {
+  for (const external_broker_id of SUPPORTED_EXTERNAL_BROKER_IDS) {
+    await ExternalBrokerId.updateOne(
+      { external_broker_id },
+      { $setOnInsert: { external_broker_id, created_on: new Date(), last_modified_on: new Date() } },
+      { upsert: true }
+    );
+  }
+};

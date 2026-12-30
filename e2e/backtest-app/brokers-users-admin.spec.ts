@@ -42,6 +42,8 @@ interface BrokerDoc {
   access_token?: string;
   external_broker_id?: string;
   token_status?: string;
+  secrets_set?: string[];
+  connected?: boolean;
 }
 
 interface UserDoc {
@@ -173,7 +175,9 @@ test('TC-BRK-001: Regular user can create their own (non-internal) broker', asyn
 
   expect(broker.is_internal).toBe(false);
   expect(String(broker.user_id)).toBe(String(me.data?._id ?? me.data?.id));
-  expect(broker.credentials?.client_secret).toBe(secret);
+  // The secret is saved but never echoed back (#29).
+  expect(broker.credentials?.client_secret).toBe('');
+  expect(broker.secrets_set).toContain('client_secret');
 });
 
 test('TC-BRK-002: createBroker has no field whitelist — client can set is_internal:true (#40)', async ({
@@ -239,7 +243,7 @@ test('TC-BRK-004: Missing required name field rejected', async ({ request }) => 
 
 // ─── Broker — Secrets Handling (TC-BRK-005 – TC-BRK-009) ───────────────────
 
-test('TC-BRK-005: GET /api/brokers returns raw credentials/access_token in plaintext (#29)', async ({
+test('TC-BRK-005: GET /api/brokers never returns secrets or access tokens (#29 fixed)', async ({
   request,
 }) => {
   const { accessToken } = await loginAsUser(request);
@@ -261,8 +265,13 @@ test('TC-BRK-005: GET /api/brokers returns raw credentials/access_token in plain
   const brokers = await brokersFromList(listRes);
   const found = brokers.find((b) => String(b._id) === String(created._id));
   expect(found).toBeTruthy();
-  expect(found!.credentials?.client_secret).toBe(secret);
-  expect(found!.access_token).toBe(tokenValue);
+  expect(found!.credentials?.client_secret).toBe('');
+  expect(found!.secrets_set).toContain('client_secret');
+  expect(found!.access_token).toBe('');
+  expect(found!.connected).toBe(true);
+  expect(found!.token_status).toBe('valid');
+  expect(JSON.stringify(found)).not.toContain(secret);
+  expect(JSON.stringify(found)).not.toContain(tokenValue);
 });
 
 test('TC-BRK-006: Non-admin list only sees internal brokers + their own', async ({ request }) => {
@@ -296,7 +305,7 @@ test('TC-BRK-006: Non-admin list only sees internal brokers + their own', async 
   }
 });
 
-test('TC-BRK-007: Admin list returns ALL brokers platform-wide including secrets', async ({
+test('TC-BRK-007: Admin list returns ALL brokers platform-wide, secrets masked', async ({
   request,
 }) => {
   const admin = await loginAsAdmin(request);
@@ -318,7 +327,8 @@ test('TC-BRK-007: Admin list returns ALL brokers platform-wide including secrets
 
   const found = brokers.find((b) => String(b._id) === String(personal._id));
   expect(found).toBeTruthy();
-  expect(found!.credentials?.client_secret).toBe(secret);
+  expect(found!.credentials?.client_secret).toBe('');
+  expect(found!.secrets_set).toContain('client_secret');
   expect(brokers.length).toBeGreaterThan(1);
 });
 
@@ -368,7 +378,8 @@ test('TC-BRK-009: Non-expired Upstox broker gets token_status without mutation',
   const brokers = await brokersFromList(listRes);
   const found = brokers.find((b) => String(b._id) === String(created._id));
   expect(found).toBeTruthy();
-  expect(found!.access_token).toBe(validToken);
+  expect(found!.access_token).toBe('');
+  expect(found!.connected).toBe(true);
   expect(found!.token_status).toBe('valid');
 });
 
@@ -463,6 +474,44 @@ test('TC-BRK-013: Update credentials merges rather than replaces', async ({ requ
   await expectStatus(putRes, 200);
   const updated = unwrapData<BrokerDoc>(await jsonBody(putRes));
   expect(updated.credentials).toEqual({ a: 1, b: 3, c: 4 });
+});
+
+test('TC-BRK-017: A blank secret on update keeps the saved one; setup info and status need auth', async ({
+  request,
+}) => {
+  const { accessToken } = await loginAsUser(request);
+  const suffix = uniqueSuffix();
+  const createRes = await postBroker(request, accessToken, {
+    name: `Kite ${suffix}`,
+    external_broker_id: 'zerodha',
+    credentials: { api_key: `kite${suffix}`.toLowerCase().replace(/[^a-z0-9]/g, ''), api_secret: `kite-secret-${suffix}` },
+  });
+  await expectStatus(createRes, 201);
+  const created = await brokerFromResponse(createRes);
+  expect(created.credentials?.api_secret).toBe('');
+  expect(created.secrets_set).toContain('api_secret');
+
+  const putRes = await apiRequest(request, accessToken).put(`/brokers/${created._id}`, {
+    data: { name: `Kite renamed ${suffix}`, credentials: { api_key: created.credentials?.api_key, api_secret: '' } },
+  });
+  await expectStatus(putRes, 200);
+  const updated = unwrapData<BrokerDoc>(await jsonBody(putRes));
+  expect(updated.secrets_set).toContain('api_secret');
+
+  const info = await apiRequest(request, accessToken).get('/brokers/setup-info');
+  await expectStatus(info, 200);
+  const infoBody = (await jsonBody(info)) as { platforms: Array<{ id: string }> };
+  expect(infoBody.platforms.map((p) => p.id)).toEqual(['upstox', 'zerodha', 'groww']);
+
+  const status = await apiRequest(request, accessToken).get('/brokers/status');
+  await expectStatus(status, 200);
+  const statusBody = (await jsonBody(status)) as { items: Array<{ broker_id: string; needs_login: boolean }> };
+  const mine = statusBody.items.find((i) => i.broker_id === String(created._id));
+  expect(mine).toBeTruthy();
+  expect(mine!.needs_login).toBe(false); // no LIVE account trades through it yet
+
+  const anon = await request.get(apiPath('/brokers/status'));
+  await expectStatus(anon, 401);
 });
 
 test('TC-BRK-014: Deleting broker referenced by active LIVE account is rejected', async ({

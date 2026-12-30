@@ -1,12 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    resolveExecutionMode,
-    buildBrokerOrderPayload,
+    resolveExecutionMode as resolveWithBrokers,
     buildTradePayload,
     getClientOrderId,
     recordTradeInLedger,
 } from '../dependency.js';
+import { brokerRefFor } from '../brokerRef.js';
+import { buildUpstoxOrder } from '../brokers/upstox.js';
+
+const SUPPORTED = ['upstox', 'zerodha', 'groww'];
+const resolveExecutionMode = (sd) => resolveWithBrokers(sd, SUPPORTED);
+const buildBrokerOrderPayload = (order) => buildUpstoxOrder(order, { brokerRef: order.client_order_id ? brokerRefFor(order.client_order_id) : undefined });
 
 describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (Real Codebase)', () => {
 
@@ -63,11 +68,14 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
         assert.throws(() => resolveExecutionMode(rest), (err) => err.statusCode === 409);
     });
 
-    it('TC-PO-030: LIVE mode with a broker other than Upstox is refused until it is supported', () => {
-        for (const external_broker_id of ['zerodha', 'groww', null, undefined]) {
+    it('TC-PO-030: LIVE mode reaches Zerodha and Groww; an unknown broker is refused', () => {
+        for (const external_broker_id of ['zerodha', 'groww']) {
+            assert.equal(resolveExecutionMode({ ...liveUpstox, external_broker_id }).shouldCallExternalBroker, true);
+        }
+        for (const external_broker_id of ['angelone', null, undefined]) {
             assert.throws(
                 () => resolveExecutionMode({ ...liveUpstox, external_broker_id }),
-                (err) => err.statusCode === 409 && /not supported yet/.test(err.message)
+                (err) => err.statusCode === 409 && /not supported/.test(err.message)
             );
         }
     });
@@ -96,19 +104,24 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
         strategy_details: { user_id: 'u1', account_id: 'a1', deployment_id: 'dep1', strategy_mode: 'LIVE' },
     };
 
-    it('TC-PO-011: buildBrokerOrderPayload zeroes price for MARKET orders', () => {
-        const payload = buildBrokerOrderPayload(strategyOrder);
+    it('TC-PO-011: buildBrokerOrderPayload zeroes price for MARKET orders', async () => {
+        const payload = await buildBrokerOrderPayload(strategyOrder);
         assert.equal(payload.price, 0);
         assert.equal(payload.quantity, 75);
     });
 
-    it('TC-PO-012: buildBrokerOrderPayload preserves price for LIMIT orders', () => {
-        const payload = buildBrokerOrderPayload({ ...strategyOrder, order_type: 'LIMIT', price: 245.0 });
-        assert.equal(payload.price, 245.0);
+    it('TC-PO-012: LIMIT, SL and SL-M orders are refused with 400 (MARKET only for now)', async () => {
+        for (const order_type of ['LIMIT', 'limit', 'SL', 'SL-M']) {
+            await assert.rejects(
+                () => buildBrokerOrderPayload({ ...strategyOrder, order_type, price: 245, trigger_price: 240 }),
+                (err) => err.statusCode === 400 && /Only MARKET orders/.test(err.message),
+                order_type
+            );
+        }
     });
 
-    it('TC-PO-032: the Upstox payload holds exactly the documented V3 fields', () => {
-        const payload = buildBrokerOrderPayload(strategyOrder);
+    it('TC-PO-032: the Upstox payload holds exactly the documented V3 fields', async () => {
+        const payload = await buildBrokerOrderPayload(strategyOrder);
         assert.deepEqual(Object.keys(payload).sort(), [
             'disclosed_quantity', 'instrument_token', 'is_amo', 'order_type', 'price', 'product',
             'quantity', 'slice', 'tag', 'transaction_type', 'trigger_price', 'validity',
@@ -116,25 +129,25 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
         assert.deepEqual(payload, {
             quantity: 75, product: 'D', validity: 'DAY', price: 0, instrument_token: 'NSE_FO|43919',
             order_type: 'MARKET', transaction_type: 'BUY', disclosed_quantity: 0, trigger_price: 0,
-            is_amo: false, slice: true, tag: 'NIFTY24DEC24000CE',
+            is_amo: false, slice: true, tag: brokerRefFor('dep1_NIFTY_BUY_1700000000000'),
         });
     });
 
-    it('TC-PO-033: internal fields never reach Upstox', () => {
-        const payload = buildBrokerOrderPayload({ ...strategyOrder, Symbol_Name: 'x', latency: {}, execution_time: 'now' });
+    it('TC-PO-033: internal fields never reach Upstox', async () => {
+        const payload = await buildBrokerOrderPayload({ ...strategyOrder, Symbol_Name: 'x', latency: {}, execution_time: 'now' });
         for (const key of ['strategy_details', 'client_order_id', 'ltp', 'Symbol_Name', 'latency', 'execution_time', 'market_protection']) {
             assert.equal(key in payload, false, `${key} must not be sent`);
         }
     });
 
-    it('TC-PO-034: coerces string values to the types Upstox expects', () => {
-        const payload = buildBrokerOrderPayload({
-            ...strategyOrder, quantity: '75', order_type: 'limit', price: '245.5', product: 'i', validity: 'ioc',
+    it('TC-PO-034: coerces string values to the types Upstox expects', async () => {
+        const payload = await buildBrokerOrderPayload({
+            ...strategyOrder, quantity: '75', order_type: 'market', price: '245.5', product: 'i', validity: 'ioc',
             transaction_type: 'sell', disclosed_quantity: '10', is_amo: 'true', slice: 'false',
         });
         assert.equal(payload.quantity, 75);
-        assert.equal(payload.price, 245.5);
-        assert.equal(payload.order_type, 'LIMIT');
+        assert.equal(payload.price, 0, 'a MARKET order never carries the strategy price');
+        assert.equal(payload.order_type, 'MARKET');
         assert.equal(payload.product, 'I');
         assert.equal(payload.validity, 'IOC');
         assert.equal(payload.transaction_type, 'SELL');
@@ -143,41 +156,40 @@ describe('placeOrders Routing, Payload Transformation & Client Order ID Tests (R
         assert.equal(payload.slice, false);
     });
 
-    it('TC-PO-035: rejects values outside the documented enums with 400', () => {
+    it('TC-PO-035: rejects values outside the documented enums with 400', async () => {
         const cases = [
             { order_type: 'STOP' }, { transaction_type: 'SHORT' }, { product: 'CNC' }, { validity: 'GTC' },
-            { order_type: undefined }, { product: undefined },
+            { product: undefined },
         ];
         for (const override of cases) {
-            assert.throws(() => buildBrokerOrderPayload({ ...strategyOrder, ...override }), (err) => err.statusCode === 400, JSON.stringify(override));
+            await assert.rejects(() => buildBrokerOrderPayload({ ...strategyOrder, ...override }), (err) => err.statusCode === 400, JSON.stringify(override));
         }
     });
 
-    it('TC-PO-036: rejects bad quantity, instrument and disclosed quantity with 400', () => {
+    it('TC-PO-036: rejects bad quantity, instrument and disclosed quantity with 400', async () => {
         const cases = [
             { quantity: 0 }, { quantity: -5 }, { quantity: 1.5 }, { quantity: 'abc' },
             { instrument_token: '' }, { instrument_token: undefined },
             { disclosed_quantity: -1 }, { disclosed_quantity: 100 }, { disclosed_quantity: 2.5 },
         ];
         for (const override of cases) {
-            assert.throws(() => buildBrokerOrderPayload({ ...strategyOrder, ...override }), (err) => err.statusCode === 400, JSON.stringify(override));
+            await assert.rejects(() => buildBrokerOrderPayload({ ...strategyOrder, ...override }), (err) => err.statusCode === 400, JSON.stringify(override));
         }
     });
 
-    it('TC-PO-037: LIMIT/SL need a price and SL/SL-M need a trigger_price', () => {
-        assert.throws(() => buildBrokerOrderPayload({ ...strategyOrder, order_type: 'LIMIT', price: 0 }), /positive price/);
-        assert.throws(() => buildBrokerOrderPayload({ ...strategyOrder, order_type: 'SL', price: 100, trigger_price: 0 }), /trigger_price/);
-        assert.throws(() => buildBrokerOrderPayload({ ...strategyOrder, order_type: 'SL-M', trigger_price: undefined }), /trigger_price/);
-        const slm = buildBrokerOrderPayload({ ...strategyOrder, order_type: 'SL-M', price: 99, trigger_price: 98 });
-        assert.equal(slm.price, 0);
-        assert.equal(slm.trigger_price, 98);
-        const market = buildBrokerOrderPayload({ ...strategyOrder, trigger_price: 50 });
+    it('TC-PO-037: MARKET orders never carry a price or trigger, and a missing order_type means MARKET', async () => {
+        const market = await buildBrokerOrderPayload({ ...strategyOrder, price: 99, trigger_price: 50 });
+        assert.equal(market.price, 0);
         assert.equal(market.trigger_price, 0);
+        const { order_type: _omit, ...noType } = strategyOrder;
+        assert.equal((await buildBrokerOrderPayload(noType)).order_type, 'MARKET');
     });
 
-    it('TC-PO-038: an empty tag is omitted', () => {
-        assert.equal('tag' in buildBrokerOrderPayload({ ...strategyOrder, tag: '' }), false);
-        assert.equal('tag' in buildBrokerOrderPayload({ ...strategyOrder, tag: undefined }), false);
+    it('TC-PO-038: the Upstox tag is the broker reference from client_order_id, not the symbol tag', async () => {
+        assert.equal((await buildBrokerOrderPayload(strategyOrder)).tag, brokerRefFor(strategyOrder.client_order_id));
+        assert.equal((await buildBrokerOrderPayload({ ...strategyOrder, tag: '' })).tag, brokerRefFor(strategyOrder.client_order_id));
+        const { client_order_id: _omit, ...withoutId } = strategyOrder;
+        assert.equal('tag' in (await buildBrokerOrderPayload(withoutId)), false);
     });
 
     it('TC-PO-013: falls back to the tick LTP for MARKET order when recording trade in BackTestApp', () => {

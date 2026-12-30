@@ -83,6 +83,20 @@ const tradeSchema = new mongoose.Schema({
     type: String,
     default: undefined,
   },
+  // LIVE orders only: which broker took the order, the reference we sent it
+  // (derived from client_order_id) and the broker's order ids (one per slice).
+  broker: {
+    type: String,
+    default: undefined,
+  },
+  broker_ref: {
+    type: String,
+    default: undefined,
+  },
+  broker_order_ids: {
+    type: [String],
+    default: undefined,
+  },
 });
 
 // Indexes
@@ -93,6 +107,10 @@ tradeSchema.index({ user_symbol_id: 1 });
 tradeSchema.index({ user_id: 1 });
 tradeSchema.index({ created_at: 1 });
 tradeSchema.index({ deployment_id: 1, created_at: 1 });
+tradeSchema.index(
+  { broker: 1, broker_ref: 1 },
+  { partialFilterExpression: { broker_ref: { $type: "string" } } }
+);
 tradeSchema.index(
   { client_order_id: 1 },
   { unique: true, partialFilterExpression: { client_order_id: { $type: "string" } } }

@@ -58,7 +58,7 @@ sequenceDiagram
             alt strategy_mode LIVE on a LIVE account with Upstox
                 Order->>Upstox: POST /v3/order/place (allowlisted fields only)
                 Upstox-->>Order: Return execution response
-                Order->>DB: Record trade in BackTestApp ledger (after broker accepts)
+                Order->>DB: Record filled quantity in BackTestApp ledger (order tracker, after the broker fills)
             else strategy_mode PAPER or BACKTEST
                 Order->>DB: Run virtual trade execution in BackTestApp (MongoDB)
                 Order->>DB: Update account_balance:<id> in Redis
@@ -130,7 +130,7 @@ sequenceDiagram
   * **Live Trading** (`strategy_mode === "LIVE"`, `account_type === "LIVE"`, `is_internal_broker === false`, `external_broker_id === "upstox"`):
     * Gets the user's Upstox access token from Redis.
     * Builds the Upstox V3 body from an allowlist (see [upstox_place_order_v3.md](./upstox_place_order_v3.md)) and calls `POST /v3/order/place`.
-    * Records the trade in the BackTestApp ledger only after Upstox accepts, then updates the Redis balance.
+    * Routes the order to the account's broker adapter (Upstox, Zerodha or Groww), answers the strategy once the broker accepts, and books the filled quantity in the ledger when the order tracker sees the fill. See `broker_adapters.md`.
     * Publishes execution details to `order_details` Kafka topic.
     * A LIVE order on an account that fails any of these checks is refused (409), never booked internally.
   * **Paper Trading** (`strategy_mode === "PAPER"`, never reaches a broker):

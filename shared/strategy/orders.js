@@ -217,7 +217,36 @@ export async function computeOrderPayload({
     return orderPayLoad;
 }
 
-export async function placeOrderHttp(requestBody, retries = 1) {
+/** Header placeorder sets on errors: 'true' only when resending the same order cannot place it twice. */
+export const RETRY_SAFE_HEADER = 'x-order-retry-safe';
+/** Errors where the request never left this host, so nothing reached placeorder. */
+const NOT_SENT_ERROR_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+/** Longer than placeorder's own worst case (broker 3 s + ledger retries + funds lookup). */
+export const PLACEORDER_HTTP_TIMEOUT_MS = Number(process.env.PLACEORDER_HTTP_TIMEOUT_MS) || 25000;
+
+function headerValue(headers, name) {
+    if (!headers) return undefined;
+    if (typeof headers.get === 'function') return headers.get(name);
+    return headers[name] ?? headers[name.toLowerCase()];
+}
+
+/**
+ * Decide whether an attempt may be repeated. A response is retried only when
+ * placeorder says so (5xx with X-Order-Retry-Safe: true). A transport error is
+ * retried only when the request certainly never left this host. A timeout or a
+ * reset is never retried: the order may already be at the broker.
+ */
+export function classifyPlaceOrderAttempt({ status, headers, error } = {}) {
+    if (error) {
+        const code = error.code || (error.cause && error.cause.code);
+        return { ok: false, retry: NOT_SENT_ERROR_CODES.has(code), reason: code || error.message };
+    }
+    if (status >= 200 && status < 300) return { ok: true, retry: false };
+    const retrySafe = String(headerValue(headers, RETRY_SAFE_HEADER)).toLowerCase() === 'true';
+    return { ok: false, retry: status >= 500 && retrySafe, reason: `HTTP ${status}` };
+}
+
+export async function placeOrderHttp(requestBody, retries = 1, { timeoutMs = PLACEORDER_HTTP_TIMEOUT_MS } = {}) {
     if (!requestBody || requestBody.quantity <= 0) {
         logger.warn('Order quantity is zero or negative, skipping order trigger.');
         return false;
@@ -230,27 +259,36 @@ export async function placeOrderHttp(requestBody, retries = 1) {
     const axiosClient = await getAxios();
     const attempts = Math.max(1, Number(retries) || 1);
     for (let attempt = 1; attempt <= attempts; attempt++) {
+        let outcome;
         try {
             if (axiosClient) {
-                const res = await axiosClient.post(placeOrderApi, requestBody);
-                if (res.status >= 200 && res.status < 300) {
-                    logger.debug('Order API response:', res.data);
-                    return true;
-                }
-                logger.error(`Order API non-success status on attempt ${attempt}: ${res.status}`);
+                const res = await axiosClient.post(placeOrderApi, requestBody, {
+                    timeout: timeoutMs,
+                    validateStatus: () => true,
+                });
+                outcome = classifyPlaceOrderAttempt({ status: res.status, headers: res.headers });
+                if (outcome.ok) logger.debug('Order API response:', res.data);
+                else logger.error(`Order API non-success status on attempt ${attempt}: ${res.status} ${typeof res.data === 'string' ? res.data : ''}`);
             } else {
                 const res = await fetch(placeOrderApi, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(requestBody),
+                    signal: AbortSignal.timeout(timeoutMs),
                 });
-                if (res.ok) {
-                    return true;
-                }
-                logger.error(`Order API non-success status on attempt ${attempt}: ${res.status}`);
+                outcome = classifyPlaceOrderAttempt({ status: res.status, headers: res.headers });
+                if (!outcome.ok) logger.error(`Order API non-success status on attempt ${attempt}: ${res.status}`);
             }
         } catch (err) {
+            outcome = classifyPlaceOrderAttempt({ error: err });
             logger.error(`Order API error on attempt ${attempt}/${attempts}: ${err.message}`);
+        }
+        if (outcome.ok) return true;
+        if (!outcome.retry) {
+            if (attempt < attempts) {
+                logger.warn(`Not retrying order ${requestBody.client_order_id}: ${outcome.reason} is not safe to resend.`);
+            }
+            return false;
         }
         if (attempt < attempts) {
             await new Promise((res) => setTimeout(res, 50 * attempt));
@@ -259,17 +297,17 @@ export async function placeOrderHttp(requestBody, retries = 1) {
     return false;
 }
 
-export async function executeOrderWithLock(symbol, deploymentId, orderFn) {
-    const lockAcquired = await acquireOrderLockInRedis(symbol, deploymentId);
-    if (!lockAcquired) {
+export async function executeOrderWithLock(symbol, deploymentId, orderFn, { failClosed = false } = {}) {
+    const lockToken = await acquireOrderLockInRedis(symbol, deploymentId, undefined, { failClosed });
+    if (!lockToken) {
         logger.warn(
-            `Order placement already in-flight for ${symbol} (deployment: ${deploymentId}). Skipping duplicate tick trigger.`
+            `Order placement already in-flight for ${symbol} (deployment: ${deploymentId}), or the lock is unavailable for a LIVE order. Skipping this tick's order.`
         );
         return false;
     }
     try {
         return await orderFn();
     } finally {
-        await releaseOrderLockInRedis(symbol, deploymentId);
+        await releaseOrderLockInRedis(symbol, deploymentId, lockToken);
     }
 }

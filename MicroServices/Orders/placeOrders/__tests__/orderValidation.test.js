@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { isMissingRequiredOrderFields, isMissingClientOrderId } from '../orderValidation.js';
+import { isMissingRequiredOrderFields, isMissingClientOrderId, isUnsupportedOrderType } from '../orderValidation.js';
 
 describe('isMissingRequiredOrderFields', () => {
     const valid = {
@@ -46,5 +46,19 @@ describe('isMissingClientOrderId', () => {
         assert.equal(isMissingClientOrderId({}), true);
         assert.equal(isMissingClientOrderId({ client_order_id: '   ' }), true);
         assert.equal(isMissingClientOrderId({ client_order_id: 123 }), true);
+    });
+});
+
+describe('isUnsupportedOrderType (MARKET only, every mode)', () => {
+    it('TC-PO-130: MARKET in any case, or no order_type, is accepted', () => {
+        for (const order_type of ['MARKET', 'market', ' Market ', undefined, null, '']) {
+            assert.equal(isUnsupportedOrderType({ order_type }), false, String(order_type));
+        }
+    });
+
+    it('TC-PO-131: LIMIT, SL, SL-M and anything else are refused', () => {
+        for (const order_type of ['LIMIT', 'limit', 'SL', 'SL-M', 'STOP']) {
+            assert.equal(isUnsupportedOrderType({ order_type }), true, order_type);
+        }
     });
 });

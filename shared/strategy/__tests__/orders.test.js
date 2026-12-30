@@ -114,3 +114,24 @@ describe('shared/strategy orders - Order Payload Math & Sizing Rules', () => {
         assert.equal(payload.client_order_id, 'dep_99_TEST_SYMBOL_BUY_1700000000000_1');
     });
 });
+
+describe('shared/strategy orders - placeorder retry safety', () => {
+    it('retries only a 5xx that placeorder marks retry-safe', async () => {
+        const { classifyPlaceOrderAttempt } = await import('../orders.js');
+        assert.deepEqual(classifyPlaceOrderAttempt({ status: 200, headers: {} }), { ok: true, retry: false });
+        assert.equal(classifyPlaceOrderAttempt({ status: 503, headers: { 'x-order-retry-safe': 'true' } }).retry, true);
+        assert.equal(classifyPlaceOrderAttempt({ status: 504, headers: { 'x-order-retry-safe': 'false' } }).retry, false);
+        assert.equal(classifyPlaceOrderAttempt({ status: 500, headers: {} }).retry, false, 'no header: the order may be at the broker');
+        assert.equal(classifyPlaceOrderAttempt({ status: 409, headers: { 'x-order-retry-safe': 'true' } }).retry, false, '4xx is never retried');
+        const fetchHeaders = new Headers({ 'X-Order-Retry-Safe': 'true' });
+        assert.equal(classifyPlaceOrderAttempt({ status: 503, headers: fetchHeaders }).retry, true);
+    });
+
+    it('retries a transport error only when the request never left this host', async () => {
+        const { classifyPlaceOrderAttempt } = await import('../orders.js');
+        assert.equal(classifyPlaceOrderAttempt({ error: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) }).retry, true);
+        assert.equal(classifyPlaceOrderAttempt({ error: Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }) }).retry, false);
+        assert.equal(classifyPlaceOrderAttempt({ error: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) }).retry, false);
+        assert.equal(classifyPlaceOrderAttempt({ error: new Error('no code') }).retry, false);
+    });
+});

@@ -16,6 +16,7 @@ import ledgerRoutes from "./routes/ledgerRoute.js";
 import adminRoutes from "./routes/adminRoute.js";
 import brokerRoutes from "./routes/brokerRoute.js";
 import externalBrokerRoutes from "./routes/externalBrokerRoute.js";
+import brokerOrderRoutes from "./routes/brokerOrderRoute.js";
 import volumeRoutes from "./routes/volumeRoute.js";
 import dockerRoutes from "./routes/dockerRoute.js";
 
@@ -102,6 +103,7 @@ app.use("/ledger", ledgerRoutes);
 app.use("/admin", adminRoutes);
 app.use("/brokers", brokerRoutes);
 app.use("/external-brokers", externalBrokerRoutes);
+app.use("/broker-orders", brokerOrderRoutes);
 app.use("/volumes", volumeRoutes);
 app.use("/docker", dockerRoutes);
 
@@ -119,6 +121,7 @@ app.use("/api/ledger", ledgerRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/brokers", brokerRoutes);
 app.use("/api/external-brokers", externalBrokerRoutes);
+app.use("/api/broker-orders", brokerOrderRoutes);
 app.use("/api/volumes", volumeRoutes);
 app.use("/api/docker", dockerRoutes);
 

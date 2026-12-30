@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { sanitizeTradePayload } from "../trade.js";
+import { sanitizeTradePayload, stripBrokerExecutionFields } from "../trade.js";
 import { buildValidAccountIds } from "../deployment.js";
 
 describe("Trade Idempotency Key Verification", () => {
@@ -115,5 +115,21 @@ describe("Trade Idempotency Key Verification", () => {
     assert.equal(validAccountIds.has("ACC111"), true, "expected Account account_id string to be valid");
     assert.equal(validAccountIds.has("dep_999"), true, "expected Deployment _id to be valid so balance key is not deleted as stale");
     assert.equal(validAccountIds.has("stale_deleted_id"), false, "expected unreferenced ID to be invalid for deletion");
+  });
+
+  it("drops broker execution fields from requests that do not come from the order gateway", () => {
+    const body = { price: 1, quantity: 1, broker: "upstox", broker_ref: "ABCDEFGHIJKLMNOP", broker_order_ids: ["1"] };
+    const stripped = stripBrokerExecutionFields(body);
+    assert.equal("broker" in stripped, false);
+    assert.equal("broker_ref" in stripped, false);
+    assert.equal("broker_order_ids" in stripped, false);
+    assert.equal(stripped.price, 1);
+    assert.equal(body.broker, "upstox", "the original body is not modified");
+  });
+
+  it("keeps broker execution fields through sanitizeTradePayload for gateway trades", () => {
+    const payload = sanitizeTradePayload({ client_order_id: "c1", broker: "upstox", broker_ref: "R", broker_order_ids: ["1"] });
+    assert.equal(payload.broker, "upstox");
+    assert.deepEqual(payload.broker_order_ids, ["1"]);
   });
 });

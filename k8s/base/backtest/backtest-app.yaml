@@ -154,6 +154,20 @@ spec:
                 configMapKeyRef:
                   name: common-env
                   key: SHARED_DIR
+            # Encrypts Zerodha/Groww broker secrets at rest (32 bytes, base64). Optional: without it they are stored plain.
+            - name: BROKER_CREDENTIALS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: BROKER_CREDENTIALS_KEY
+                  optional: true
+            # Outbound static IP(s) users register on their broker apps (the NAT gateway EIP), comma separated.
+            - name: BROKER_STATIC_IPS
+              valueFrom:
+                configMapKeyRef:
+                  name: common-env
+                  key: BROKER_STATIC_IPS
+                  optional: true
           volumeMounts:
             - name: shared
               mountPath: /shared

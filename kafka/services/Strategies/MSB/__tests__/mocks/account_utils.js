@@ -5,6 +5,7 @@ export const store = {
     orderFail: false,
     orders: [],
     lockHeldDuringHoldingsUpdate: null,
+    lockOptions: [],
 };
 
 export function resetStore(overrides = {}) {
@@ -13,6 +14,7 @@ export function resetStore(overrides = {}) {
     store.orderFail = overrides.orderFail ?? false;
     store.orders = [];
     store.lockHeldDuringHoldingsUpdate = null;
+    store.lockOptions = [];
 }
 
 export async function getAccountBalanceFromRedis() {
@@ -32,7 +34,8 @@ export async function setBoughtQuantityWithTagToRedis(tag, quantity, deploymentI
 
 const activeLocks = new Set();
 
-export async function acquireOrderLockInRedis(tag, deploymentId) {
+export async function acquireOrderLockInRedis(tag, deploymentId, _ttlSeconds, options = {}) {
+    store.lockOptions.push(options);
     const key = deploymentId ? `${deploymentId}:${tag}` : tag;
     if (activeLocks.has(key)) return false;
     activeLocks.add(key);

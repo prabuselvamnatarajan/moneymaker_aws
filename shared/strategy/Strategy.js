@@ -182,7 +182,9 @@ export class Strategy {
             return executeOrderWithLock(
                 ctx.symbol,
                 ctx.strategyDetails?.deployment_id,
-                place
+                place,
+                // A LIVE order never goes out without the lock.
+                { failClosed: ctx.strategyDetails?.strategy_mode === 'LIVE' }
             );
         }
         return place();

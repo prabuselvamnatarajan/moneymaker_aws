@@ -1,8 +1,9 @@
-import { createTrade, getAllTrades, getTradeById, deleteTrade } from "../services/trade.js";
+import { createTrade, getAllTrades, getTradeById, deleteTrade, stripBrokerExecutionFields } from "../services/trade.js";
 
 export const createTradeController = async (req, res, next) => {
   try {
-    const tradeData = { ...req.body };
+    // Broker execution fields come only from the order gateway (service auth).
+    const tradeData = req.serviceAuth ? { ...req.body } : stripBrokerExecutionFields(req.body);
 
     if (req.serviceAuth) {
       // Internal callers: prefer body.user_id, else X-User-Id from middleware.

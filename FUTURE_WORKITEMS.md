@@ -82,27 +82,22 @@
 
 ---
 
-## 9. Support External Brokers Beyond Upstox (Zerodha Kite, Groww, ...)
+## 9. Finish External Broker Support (Zerodha Kite, Groww)
 
 - **Current State**:
-  `placeorder` can only place real orders with Upstox. `resolveExecutionMode()` in `MicroServices/Orders/placeOrders/dependency.js` refuses a LIVE order (409) unless `strategy_details.external_broker_id === 'upstox'`. `buildBrokerOrderPayload()` builds only the Upstox V3 body (see `system_flows/upstox_place_order_v3.md`). The broker id reaches the order service through `syncAllDeploymentsToRedis()` (`external_broker_id` on each deployment's `strategy_details`).
+  `placeorder` routes LIVE orders by `external_broker_id` to Upstox, Zerodha and Groww adapters (`MicroServices/Orders/placeOrders/brokers/`). Orders answer on broker acceptance; a tracker books fills into the ledger; cash is reserved per account; an end-of-day reconciliation compares each broker's order book with ours. See `system_flows/broker_adapters.md`.
 - **Problem & Debt**:
-  A LIVE account can be linked to any external broker record, e.g. Zerodha in the seed list. Until each broker has its own adapter, LIVE deployments on those accounts cannot trade, and broker-specific steps are hard-wired to Upstox:
-  - access token lookup
-  - order payload
-  - response parsing
-  - funds/margin lookup
+  - Fill detection polls each broker's order status (about 1 s while an order is young). Broker order websockets (Kite postbacks/WebSocket order updates, Groww order feed, Upstox portfolio stream) would book fills sooner and cut API calls.
+  - Some response fields were built from the public docs and still need a check against live accounts (listed at the end of `system_flows/broker_adapters.md`).
+  - The stored balance after a fill is the broker's available margin, which already excludes margin blocked by other open orders; the gateway also subtracts their reservations, so sizing is conservative while several orders are open on one account.
 - **Target Resolution**:
-  1. Introduce a broker adapter interface in `placeOrders`. Each adapter provides `buildOrderPayload`, `placeOrder`, `parseOrderResponse`, `getAvailableMargin` and `getAccessToken`. Select the adapter by `external_broker_id`.
-  2. Move the current Upstox code behind an `upstox` adapter without changing its behaviour.
-  3. Add a `zerodha` (Kite Connect) adapter and then a `groww` adapter. Give each a payload reference doc in `system_flows/` like `upstox_place_order_v3.md`.
-  4. Add each broker's id to `SUPPORTED_EXTERNAL_BROKERS` only when its adapter and tests land.
-  5. Extend broker onboarding/OAuth (`MicroServices/UpstoxLogin`-style flows) and `ExternalBrokerId` seed data for each new broker.
+  1. Verify the listed fields with one live Zerodha and one live Groww account and adjust the adapters.
+  2. Add broker order streams as a faster trigger for the tracker (the poll stays as the fallback).
+  3. Show the reconciliation report and entry freezes in the UI, with an unfreeze action for admins.
 - **Affected Files**:
-  - `MicroServices/Orders/placeOrders/dependency.js`, `orderFlow.js`, `server.js`
-  - `BackTest/BackTestApp/src/services/deployment.js` (`external_broker_id` in Redis payload)
-  - `BackTest/BackTestApp/src/services/broker.js`
-  - `system_flows/upstox_place_order_v3.md` (pattern for new broker references)
-- **Cleanup Action**: Remove this section once at least Zerodha Kite and Groww place LIVE orders through their own adapters.
+  - `MicroServices/Orders/placeOrders/brokers/*.js`, `orderTracker.js`, `reconciler.js`
+  - `BackTest/BackTestApp/src/services/brokerLogin.js`, `brokerOrder.js`
+  - `BackTest/BackTestUI/src/components/BrokersListView.tsx`
+- **Cleanup Action**: Remove this section once the fields are verified live and order streams are in place.
 
 ---

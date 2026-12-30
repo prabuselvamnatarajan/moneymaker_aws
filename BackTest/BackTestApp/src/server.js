@@ -62,6 +62,23 @@ try {
       console.error("⚠️ Failed to start backtest completion watcher:", err.message);
     }
 
+    try {
+      const { ensureSupportedExternalBrokers } = await import("./services/externalBroker.js");
+      await ensureSupportedExternalBrokers();
+    } catch (err) {
+      console.error("⚠️ Failed to ensure supported external broker platforms:", err.message);
+    }
+
+    if (process.env.REDIS_URL) {
+      // Groww brokers with a TOTP secret get a fresh session every morning before the open.
+      const { refreshGrowwSessions, inGrowwRefreshWindow } = await import("./services/brokerLogin.js");
+      const growwTimer = setInterval(() => {
+        if (!inGrowwRefreshWindow()) return;
+        refreshGrowwSessions().catch((err) => console.error("⚠️ Groww session refresh failed:", err.message));
+      }, 10 * 60 * 1000);
+      growwTimer.unref();
+    }
+
     setAppReady(true);
     console.log("✅ BacktestApp initialization complete — ready for incoming requests");
   } catch (err) {

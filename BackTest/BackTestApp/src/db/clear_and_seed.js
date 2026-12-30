@@ -106,8 +106,9 @@ export const clearAndSeedDB = async () => {
     console.log("Created users.");
 
     // Seed external broker ids
-    const upstoxExt = new ExternalBrokerId({ external_broker_id: "upstox" });
-    await upstoxExt.save();
+    for (const external_broker_id of ["upstox", "zerodha", "groww"]) {
+      await new ExternalBrokerId({ external_broker_id }).save();
+    }
     console.log("Created external broker IDs.");
 
     // Seed brokers

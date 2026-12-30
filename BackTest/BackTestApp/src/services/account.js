@@ -3,6 +3,7 @@ import Account from "../models/account.js";
 import { parseQueryParams } from "../utils/queryHelper.js";
 import { pickAllowedFields } from "../utils/updateHelper.js";
 import { createClient } from "redis";
+import { assertAccountBrokerChangeAllowed, assertBrokerOwnership } from "./brokerLink.js";
 
 const USER_UPDATABLE_FIELDS = ["account_name", "description", "is_active", "commission_type", "commission_rate", "broker_id"];
 // account_type is fixed at creation for everyone (admins included): a deployment's
@@ -47,6 +48,8 @@ export const createAccount = async (userId, accountData) => {
     if (!requestedBroker || requestedBroker.is_internal) {
       throw badRequest(LIVE_NEEDS_EXTERNAL_BROKER);
     }
+    // The account is the user's own, so its broker (and its token) must be too.
+    assertBrokerOwnership(requestedBroker, userId);
   }
 
   const account = new Account({
@@ -130,6 +133,10 @@ export const updateAccount = async (userId, id, updateData, isAdmin = false) => 
     }
     if (targetAccountType === "LIVE" && broker.is_internal) {
       throw badRequest(LIVE_NEEDS_EXTERNAL_BROKER);
+    }
+    assertBrokerOwnership(broker, account.user_id, isAdmin);
+    if (String(account.broker_id || "") !== String(broker._id)) {
+      await assertAccountBrokerChangeAllowed(account._id);
     }
   }
 
