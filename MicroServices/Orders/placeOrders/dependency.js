@@ -9,7 +9,9 @@ const NGINX_ADDRESS = process.env.NGINX_ADDRESS;
 const BACKTEST_APP_URL = process.env.BACKTEST_APP_URL || '/backtestapp';
 const BACKTEST_TRADE_URL = process.env.BACKTEST_TRADE_URL || '/api/trades';
 const BACKTEST_SERVICE_TOKEN = process.env.BACKTEST_SERVICE_TOKEN;
-const FUNDS_AND_MARGIN_API_URL = process.env.FUNDS_AND_MARGIN_API_URL || '/funds_and_margin';
+// Called on the cluster network directly, never through the public reverse
+// proxy: the funds service reads any user's broker account by user id.
+const FUNDS_AND_MARGIN_URL = process.env.FUNDS_AND_MARGIN_URL || 'http://get-funds-and-margin';
 
 // Every outbound call on the order path has a hard deadline, so a stalled
 // broker or ledger can never hold the strategy's order lock indefinitely.
@@ -255,11 +257,15 @@ function getClientOrderId(body = {}) {
     return body.client_order_id || (body.strategy_details && body.strategy_details.client_order_id) || null;
 }
 
+function buildFundsAndMarginUrl(userId, base = FUNDS_AND_MARGIN_URL) {
+    return `${String(base).replace(/\/+$/, '')}/?userId=${encodeURIComponent(userId)}`;
+}
+
 async function getLiveAccountBalance(userId) {
     if (!userId) {
         throw new Error('userId is required to fetch live account balance');
     }
-    const url = `${NGINX_ADDRESS}${FUNDS_AND_MARGIN_API_URL}?userId=${userId}`;
+    const url = buildFundsAndMarginUrl(userId);
     try {
         const response = await fetch(url, {
             method: 'GET',
@@ -287,5 +293,6 @@ export {
   buildTradePayload,
   storeOrderDetails,
   triggerBackTestApp,
-  getLiveAccountBalance
+  getLiveAccountBalance,
+  buildFundsAndMarginUrl
 };

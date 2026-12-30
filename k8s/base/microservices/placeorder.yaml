@@ -86,8 +86,9 @@ spec:
                   key: NGINX_ADDRESS
             - name: NODE_TLS_REJECT_UNAUTHORIZED
               value: '0'
-            - name: FUNDS_AND_MARGIN_API_URL
-              value: '/fundsandmargin'
+            # Internal service URL. The reverse proxy no longer routes /fundsandmargin.
+            - name: FUNDS_AND_MARGIN_URL
+              value: 'http://get-funds-and-margin'
             - name: BACKTEST_APP_URL
               value: '/backtestapp'
             - name: BACKTEST_TRADE_URL
