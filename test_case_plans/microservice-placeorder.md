@@ -4,7 +4,7 @@
 Covers `MicroServices/Orders/placeOrders` (`server.js` + `dependency.js`), the central order-execution gateway exposed publicly via nginx at `/placeorder`. Decides LIVE-vs-PAPER/internal-broker routing based on client-supplied `strategy_details`, calls the Upstox broker for live external orders, records every order in BackTestApp via `POST /api/trade`, syncs account balance to Redis, and audit-logs the order to Kafka.
 
 ## Prerequisites
-- `placeorder` service running with `NGINX_ADDRESS`, `BACKTEST_APP_URL`, `BACKTEST_TRADE_URL`, `BACKTEST_SERVICE_TOKEN`, `FUNDS_AND_MARGIN_API_URL`, `TARGET_TOPIC` configured
+- `placeorder` service running with `NGINX_ADDRESS`, `BACKTEST_APP_URL`, `BACKTEST_TRADE_URL`, `BACKTEST_SERVICE_TOKEN`, `FUNDS_AND_MARGIN_URL`, `TARGET_TOPIC` configured
 - A valid Upstox access token cached in Redis for at least one test `user_id` (for LIVE-path tests) — or a mocked Upstox endpoint
 - BackTestApp reachable with a valid account/deployment to record trades against
 - Kafka reachable for `storeOrderDetails` audit logging
@@ -108,12 +108,12 @@ Covers `MicroServices/Orders/placeOrders` (`server.js` + `dependency.js`), the c
 - **Category**: Functional
 - **Priority**: P1
 - **Steps**: Complete a successful LIVE order end-to-end
-- **Expected Result**: Balance is set to Redis TWICE — once from BackTestApp's `closing_balance` (internal ledger view) and again immediately after from `getLiveAccountBalance` (`FUNDS_AND_MARGIN_API_URL`, the actual broker's `availableMargin`) — the SECOND write wins and reflects the true broker balance; verify both calls complete and the final cached value matches the broker's real margin, not the internal ledger's calculation (which may differ due to margin/leverage vs. simple cash accounting).
+- **Expected Result**: Balance is set to Redis TWICE — once from BackTestApp's `closing_balance` (internal ledger view) and again immediately after from `getLiveAccountBalance` (`FUNDS_AND_MARGIN_URL`, the actual broker's `availableMargin`) — the SECOND write wins and reflects the true broker balance; verify both calls complete and the final cached value matches the broker's real margin, not the internal ledger's calculation (which may differ due to margin/leverage vs. simple cash accounting).
 
 #### TC-PO-015: `getLiveAccountBalance` failure aborts the entire request with a 500, even though the order itself (broker + BackTestApp record) already succeeded
 - **Category**: Negative / Regression
 - **Priority**: P1
-- **Steps**: Simulate `FUNDS_AND_MARGIN_API_URL` being unreachable during a successful LIVE order
+- **Steps**: Simulate `FUNDS_AND_MARGIN_URL` being unreachable during a successful LIVE order
 - **Expected Result**: `getLiveAccountBalance` throws (it does NOT catch internally — throws propagate to the outer route handler's catch, per `dependency.js:L161-180`); the route returns `500` to the caller even though the actual trade was successfully placed with the broker AND recorded in BackTestApp — a misleading failure response for what was actually a successful order, risking client-side retry logic double-submitting the same order.
 
 #### TC-PO-016: Invalid/missing `closing_balance` from BackTestApp response logs a warning (PAPER path) but does not fail the request

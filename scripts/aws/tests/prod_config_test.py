@@ -155,5 +155,42 @@ class Nodes(unittest.TestCase):
         self.assertEqual(after, 1, "after hours should run on one node")
 
 
+# Services that act on a user's broker account from a user id in the request.
+# They have no login check of their own, so only cluster-internal callers may
+# reach them.
+INTERNAL_ONLY_UPSTREAMS = ("placeorder", "get-orderbook", "get-funds-and-margin")
+
+
+def public_proxy_targets(conf):
+    """Upstream hosts the reverse proxy forwards outside requests to."""
+    return set(re.findall(r"proxy_pass\s+https?://([A-Za-z0-9_.-]+)", conf))
+
+
+class PublicRoutes(unittest.TestCase):
+    def assert_internal_only(self, conf, where):
+        exposed = public_proxy_targets(conf) & set(INTERNAL_ONLY_UPSTREAMS)
+        self.assertEqual(exposed, set(), "%s routes outside traffic to %s" % (where, sorted(exposed)))
+
+    def test_tc_infra_009_prod_proxy_never_routes_order_or_funds_services(self):
+        confs = [
+            d["data"]["nginx.conf"]
+            for d in build_prod()
+            if d["kind"] == "ConfigMap" and "nginx.conf" in d.get("data", {})
+        ]
+        self.assertTrue(confs, "prod overlay must ship an nginx.conf")
+        for conf in confs:
+            self.assert_internal_only(conf, "prod nginx.conf")
+
+    def test_tc_infra_010_every_checked_in_proxy_config_keeps_them_internal(self):
+        for rel in ("k8s/base/files/nginx.conf", "certs/nginx.conf", "certs/nginx.ci.conf",
+                    "certs/nginx.ci.k8s.conf", "k8s/overlays/ci/files/nginx.conf"):
+            if os.path.exists(os.path.join(ROOT, rel)):
+                self.assert_internal_only(read(rel), rel)
+
+    def test_tc_infra_011_check_catches_an_exposed_route(self):
+        conf = "location /placeorder {\n  proxy_pass http://placeorder:80/;\n}"
+        self.assertEqual(public_proxy_targets(conf) & set(INTERNAL_ONLY_UPSTREAMS), {"placeorder"})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
