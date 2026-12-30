@@ -67,6 +67,7 @@ export interface VersionStats {
 
 export interface ExploreItem extends StudioStrategy {
   author_name: string;
+  is_builtin?: boolean;
   latest: { version_id: string; version: number; requirements: Requirements; release_note: string; published_at: string };
   active_deployments: number;
   owner_backtest: null | { total_trades: number; total_pnl: number; win_rate: string; wins: number; losses: number; backtest_date: string | null };

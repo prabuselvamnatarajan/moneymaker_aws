@@ -79,6 +79,12 @@ const strategySchema = new mongoose.Schema({
     enum: ["builtin", "sdk"],
     default: "builtin",
   },
+  // Set on the platform's own Studio strategies (the SDK ports of the
+  // built-in services, e.g. "msb"). BackTestApp keeps them published.
+  builtin_key: {
+    type: String,
+    default: undefined,
+  },
   // Highest published version number (sdk strategies). 0 = none yet.
   latest_version: {
     type: Number,
@@ -109,5 +115,6 @@ strategySchema.pre("save", function (next) {
 strategySchema.index({ user_id: 1 });
 strategySchema.index({ user_id: 1, is_active: 1 });
 strategySchema.index({ visibility: 1, deleted_at: 1 });
+strategySchema.index({ builtin_key: 1 }, { unique: true, sparse: true });
 
 export default mongoose.model("Strategy", strategySchema);

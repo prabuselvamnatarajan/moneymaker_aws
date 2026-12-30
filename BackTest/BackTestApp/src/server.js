@@ -63,6 +63,15 @@ try {
     }
 
     try {
+      const { ensureBuiltinSdkStrategies } = await import("./services/builtinSdkStrategies.js");
+      const { skipped, results } = await ensureBuiltinSdkStrategies();
+      if (skipped) console.log(`ℹ️ Built-in Studio strategies not published: ${skipped}`);
+      for (const r of results) console.log(`✅ Built-in Studio strategy ${r.key}: ${r.action} (v${r.version})`);
+    } catch (err) {
+      console.error("⚠️ Failed to publish built-in Studio strategies:", err.message);
+    }
+
+    try {
       const { ensureSupportedExternalBrokers } = await import("./services/externalBroker.js");
       await ensureSupportedExternalBrokers();
     } catch (err) {

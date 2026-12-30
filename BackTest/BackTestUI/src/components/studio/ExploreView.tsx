@@ -89,7 +89,10 @@ export default function ExploreView({ accounts, symbols, onDeployed }: Props) {
                   <h2 id={`ex-${s._id}`} className="text-sm font-bold text-slate-100 truncate">{s.strategy_name}</h2>
                   <p className="text-[11px] text-slate-400">by {s.author_name}{s.is_owner ? ' (you)' : ''} · v{s.latest.version}</p>
                 </div>
-                {s.can_read_source && <Pill tone="slate">Code shared</Pill>}
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  {s.is_builtin && <Pill tone="emerald">Platform</Pill>}
+                  {s.can_read_source && <Pill tone="slate">Code shared</Pill>}
+                </div>
               </div>
               {s.strategy_description && <p className="text-xs text-slate-300 line-clamp-3">{s.strategy_description}</p>}
               <div className="flex flex-wrap gap-1">

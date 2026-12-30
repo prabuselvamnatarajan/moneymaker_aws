@@ -88,7 +88,9 @@ export async function exploreStrategies(userId, { search = "", limit = 50 } = {}
     const active = await Deployment.countDocuments({ strategy_id: d._id, current_status: { $in: RUNNING } });
     out.push({
       ...presentStrategy(d, userId),
-      author_name: nameOf.get(String(d.user_id)) || "A trader",
+      // Platform strategies never show the admin's own name.
+      author_name: d.builtin_key ? "Cobra Trades" : nameOf.get(String(d.user_id)) || "A trader",
+      is_builtin: Boolean(d.builtin_key),
       latest: { version_id: String(latest._id), version: latest.version, requirements: latest.requirements, release_note: latest.release_note, published_at: latest.published_at },
       active_deployments: active,
       owner_backtest: await latestOwnerBacktest(d),
