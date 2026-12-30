@@ -514,6 +514,20 @@ ensure_ingress
 import_images
 recreate_appinit_job
 
+# reverse-proxy mounts nginx.conf with subPath, so a changed ConfigMap never
+# reaches a running pod. Stamp the pod template with the config's hash: the
+# patch rolls the proxy only when nginx.conf actually changed.
+roll_proxy_on_nginx_change() {
+  _conf=$(kubectl -n "$NAMESPACE" get configmap nginx-conf -o 'jsonpath={.data.nginx\.conf}' 2>/dev/null || true)
+  if [ -z "$_conf" ] || ! kubectl -n "$NAMESPACE" get deployment reverse-proxy >/dev/null 2>&1; then
+    return 0
+  fi
+  _conf_sha=$(printf '%s' "$_conf" | sha256sum | cut -c1-16)
+  log "Stamping reverse-proxy with nginx.conf hash $_conf_sha"
+  kubectl -n "$NAMESPACE" patch deployment reverse-proxy --type=merge \
+    -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"moneymaker/nginx-conf-sha\":\"$_conf_sha\"}}}}}" >/dev/null
+}
+
 OVERLAY_PATH="$ROOT/k8s/overlays/$OVERLAY"
 if [ ! -f "$OVERLAY_PATH/kustomization.yaml" ]; then
   log "ERROR: overlay not found: $OVERLAY_PATH"
@@ -523,6 +537,7 @@ fi
 log "Applying kustomize overlay: $OVERLAY"
 kubectl apply -k "$OVERLAY_PATH"
 patch_ingress_class
+roll_proxy_on_nginx_change
 restart_imported_deployments
 
 if [ "$DETACH" = "true" ]; then
