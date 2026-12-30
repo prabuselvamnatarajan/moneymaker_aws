@@ -13,7 +13,9 @@ import {
   createUserStrategy,
   getUserDeployments,
   getUserTrades,
-  getUserLedger
+  getUserLedger,
+  getPlatformLimits,
+  updatePlatformLimits,
 } from "../controllers/admin.js";
 
 const router = express.Router();
@@ -37,5 +39,9 @@ router.post("/users/:userId/strategies", createUserStrategy);
 router.get("/users/:userId/deployments", getUserDeployments);
 router.get("/users/:userId/trades", getUserTrades);
 router.get("/users/:userId/ledger", getUserLedger);
+
+// Platform limits for user-authored strategies (no strategy source is ever served here)
+router.get("/platform-settings/limits", getPlatformLimits);
+router.put("/platform-settings/limits", updatePlatformLimits);
 
 export default router;

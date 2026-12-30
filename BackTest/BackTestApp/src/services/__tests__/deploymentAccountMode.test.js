@@ -98,7 +98,8 @@ describe("deploymentMode rule", () => {
 
 describe("createDeployment / updateDeployment enforce the rule", () => {
   function stubLookups(account) {
-    stub(Strategy, "findOne", async () => ({ _id: new mongoose.Types.ObjectId() }));
+    // The deploying user owns the strategy (strategyAccess.canDeploy).
+    stub(Strategy, "findById", async () => ({ _id: new mongoose.Types.ObjectId(), user_id: userId, visibility: "PRIVATE", deleted_at: null }));
     stub(Account, "findOne", () => ({ populate: async () => account }));
     // Reached only after the account check passes.
     stub(UserSymbol, "findOne", async () => null);

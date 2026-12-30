@@ -3,9 +3,27 @@ import Strategy from "../models/strategy.js";
 import { parseQueryParams } from "../utils/queryHelper.js";
 import { pickAllowedFields } from "../utils/updateHelper.js";
 import { createClient } from "redis";
+import {
+  canDeploy,
+  canEdit,
+  canView,
+  isOwner,
+  listFilter,
+  normaliseVisibility,
+  presentStrategy,
+} from "../utils/strategyAccess.js";
+import { recordAudit } from "./audit.js";
 
 const USER_UPDATABLE_FIELDS = ["strategy_name", "strategy_description", "is_active", "target_pts", "sl_pts", "advance_trade_decision", "target_type", "target_pct", "sl_pct"];
 const ADMIN_UPDATABLE_FIELDS = [...USER_UPDATABLE_FIELDS];
+// Only the owner changes who can see or deploy a strategy, admins included.
+const OWNER_ONLY_FIELDS = ["visibility", "share_source"];
+
+function notFound() {
+  const err = new Error("Strategy not found");
+  err.statusCode = 404;
+  return err;
+}
 
 export const createStrategy = async (userId, strategyData) => {
   const data = { ...strategyData };
@@ -17,22 +35,31 @@ export const createStrategy = async (userId, strategyData) => {
     data.sl_pct = 2;
     data.advance_trade_decision = false;
   }
+  Object.assign(data, normaliseVisibility(data));
+  // Server-owned fields are never taken from the request.
+  delete data.runtime_key;
+  delete data.deleted_at;
   const strategy = new Strategy({ ...data, user_id: userId });
-  return await strategy.save();
+  const saved = await strategy.save();
+  await recordAudit(userId, "strategy.create", "strategy", saved._id, {
+    visibility: saved.visibility,
+    share_source: saved.share_source,
+  });
+  return saved;
 };
 
-export const getAllStrategies = async (userId, queryParams, isAdmin = false) => {
-  const { filter, skip, limit, sort, page } = parseQueryParams(queryParams, {
+export const getAllStrategies = async (userId, queryParams = {}, isAdmin = false) => {
+  const { scope = "mine", ...rest } = queryParams || {};
+  const { filter, skip, limit, sort, page } = parseQueryParams(rest, {
     defaultSort: "created_at",
     dateField: "created_at",
     searchFields: ["strategy_name", "strategy_description"],
   });
 
-  if (!isAdmin) {
-    filter.user_id = userId;
-  }
+  Object.assign(filter, listFilter(scope, userId, { isAdmin }));
 
-  const items = await Strategy.find(filter).sort(sort).skip(skip).limit(limit).lean();
+  const docs = await Strategy.find(filter).sort(sort).skip(skip).limit(limit).lean();
+  const items = docs.map((d) => presentStrategy(d, userId));
 
   const total = await Strategy.countDocuments(filter);
 
@@ -48,24 +75,36 @@ export const getAllStrategies = async (userId, queryParams, isAdmin = false) => 
 };
 
 export const getStrategyById = async (userId, id, isAdmin = false) => {
-  const query = { _id: id };
-  if (!isAdmin) {
-    query.user_id = userId;
-  }
-  return await Strategy.findOne(query);
+  if (!mongoose.isValidObjectId(id)) return null;
+  const strategy = await Strategy.findById(id);
+  if (!canView(strategy, userId, { isAdmin })) return null;
+  return presentStrategy(strategy, userId);
 };
 
-export const updateStrategy = async (userId, id, updateData, isAdmin = false) => {
-  const query = { _id: id };
-  if (!isAdmin) {
-    query.user_id = userId;
-  }
+/** The strategy if `userId` may deploy it (owner, or PUBLIC and not deleted); else throws 404. */
+export const getDeployableStrategy = async (userId, id) => {
+  if (!mongoose.isValidObjectId(id)) throw notFound();
+  const strategy = await Strategy.findById(id);
+  if (!canDeploy(strategy, userId)) throw notFound();
+  return strategy;
+};
 
-  const allowedFields = isAdmin ? ADMIN_UPDATABLE_FIELDS : USER_UPDATABLE_FIELDS;
+export const updateStrategy = async (userId, id, updateData = {}, isAdmin = false) => {
+  if (!mongoose.isValidObjectId(id)) return null;
+  const strategy = await Strategy.findById(id);
+  if (!strategy || strategy.deleted_at) return null;
+  const owner = isOwner(strategy, userId);
+  if (!owner && !isAdmin) return null;
+
+  const allowedFields = owner
+    ? [...USER_UPDATABLE_FIELDS, ...OWNER_ONLY_FIELDS]
+    : ADMIN_UPDATABLE_FIELDS;
   const sanitizedUpdate = pickAllowedFields(updateData, allowedFields);
 
   if (Object.keys(sanitizedUpdate).length === 0) {
-    throw new Error("No valid fields provided for update");
+    const err = new Error("No valid fields provided for update");
+    err.statusCode = 400;
+    throw err;
   }
 
   if (sanitizedUpdate.hasOwnProperty("advance_trade_decision") && !sanitizedUpdate.advance_trade_decision) {
@@ -76,19 +115,61 @@ export const updateStrategy = async (userId, id, updateData, isAdmin = false) =>
     sanitizedUpdate.sl_pct = 2;
   }
 
-  return await Strategy.findOneAndUpdate(query, sanitizedUpdate, {
+  const accessChanged = OWNER_ONLY_FIELDS.some((f) => Object.prototype.hasOwnProperty.call(sanitizedUpdate, f));
+  if (accessChanged) {
+    Object.assign(sanitizedUpdate, normaliseVisibility(sanitizedUpdate, strategy));
+  }
+
+  const updated = await Strategy.findOneAndUpdate({ _id: strategy._id }, sanitizedUpdate, {
     new: true,
     runValidators: true,
   });
+
+  if (accessChanged) {
+    await recordAudit(userId, "strategy.visibility", "strategy", strategy._id, {
+      before: { visibility: strategy.visibility, share_source: strategy.share_source },
+      after: { visibility: updated.visibility, share_source: updated.share_source },
+    });
+  }
+  return presentStrategy(updated, userId);
 };
 
+/**
+ * Soft delete while any deployment still depends on the strategy (another
+ * user's, or a RUNNING / SCHEDULED one): those keep running on it, and nobody
+ * can start new ones. Otherwise the owner's stopped deployments and records
+ * are removed as before.
+ */
+async function hasDependentDeployments(strategy) {
+  const Deployment = mongoose.model("Deployment");
+  const count = await Deployment.countDocuments({
+    strategy_id: strategy._id,
+    $or: [
+      { user_id: { $ne: strategy.user_id } },
+      { current_status: { $in: ["RUNNING", "SCHEDULED"] } },
+    ],
+  });
+  return count > 0;
+}
+
 export const deleteStrategy = async (userId, id, isAdmin = false) => {
-  const query = { _id: id };
+  if (!mongoose.isValidObjectId(id)) return null;
+  const query = { _id: id, deleted_at: null };
   if (!isAdmin) {
     query.user_id = userId;
   }
   const strategy = await Strategy.findOne(query);
   if (!strategy) return null;
+
+  if (await hasDependentDeployments(strategy)) {
+    strategy.deleted_at = new Date();
+    strategy.visibility = "PRIVATE";
+    strategy.share_source = false;
+    await strategy.save();
+    await recordAudit(userId, "strategy.soft_delete", "strategy", strategy._id, {});
+    return strategy;
+  }
+  await recordAudit(userId, "strategy.delete", "strategy", strategy._id, {});
 
   const Deployment = mongoose.model("Deployment");
   const Position = mongoose.model("Position");

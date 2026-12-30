@@ -8,6 +8,7 @@ import Position from "../models/position.js";
 import Account from "../models/account.js";
 import UserSymbol from "../models/userSymbol.js";
 import Strategy from "../models/strategy.js";
+import { canDeploy as canDeployStrategy } from "../utils/strategyAccess.js";
 import Broker from "../models/broker.js";
 import { parseQueryParams } from "../utils/queryHelper.js";
 import { pickAllowedFields } from "../utils/updateHelper.js";
@@ -986,11 +987,11 @@ export const createDeployment = async (userId, deploymentData) => {
   const prepared = await prepareSymbolControlOnCreate(userId, deploymentData);
 
   if (prepared.strategy_id) {
-    const strategy = await Strategy.findOne({
-      _id: prepared.strategy_id,
-      user_id: userId,
-    });
-    if (!strategy) {
+    // Own strategies, or any PUBLIC one that is not deleted (strategyAccess.canDeploy).
+    const strategy = mongoose.isValidObjectId(prepared.strategy_id)
+      ? await Strategy.findById(prepared.strategy_id)
+      : null;
+    if (!canDeployStrategy(strategy, userId)) {
       throw new Error("Associated strategy not found");
     }
   }
