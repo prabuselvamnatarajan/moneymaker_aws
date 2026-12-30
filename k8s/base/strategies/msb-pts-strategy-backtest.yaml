@@ -32,6 +32,7 @@ spec:
     metadata:
       labels:
         app: msb-pts-strategy-backtest
+        moneymaker.io/order-caller: "true"
         app.kubernetes.io/part-of: moneymaker
     spec:
       initContainers:

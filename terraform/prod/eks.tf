@@ -162,6 +162,22 @@ resource "aws_eks_addon" "ebs_csi" {
   depends_on = [aws_eks_node_group.prod, aws_iam_role_policy_attachment.ebs_csi]
 }
 
+# VPC CNI as a managed add-on with the network policy agent on, so the
+# NetworkPolicies in k8s/base/security/ are enforced. Uses the node role's
+# AmazonEKS_CNI_Policy (aws_iam_role_policy_attachment.eks_cni).
+resource "aws_eks_addon" "vpc_cni" {
+  cluster_name                = aws_eks_cluster.prod.name
+  addon_name                  = "vpc-cni"
+  addon_version               = data.aws_eks_addon_version.vpc_cni.version
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "OVERWRITE"
+  configuration_values = jsonencode({
+    enableNetworkPolicy = "true"
+  })
+
+  depends_on = [aws_eks_node_group.prod]
+}
+
 resource "aws_eks_access_entry" "admins" {
   for_each = toset(var.cluster_admin_arns)
 
@@ -194,6 +210,12 @@ data "aws_eks_addon_version" "efs_csi" {
 
 data "aws_eks_addon_version" "ebs_csi" {
   addon_name         = "aws-ebs-csi-driver"
+  kubernetes_version = aws_eks_cluster.prod.version
+  most_recent        = true
+}
+
+data "aws_eks_addon_version" "vpc_cni" {
+  addon_name         = "vpc-cni"
   kubernetes_version = aws_eks_cluster.prod.version
   most_recent        = true
 }

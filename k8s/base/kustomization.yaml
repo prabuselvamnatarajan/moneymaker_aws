@@ -41,6 +41,7 @@ resources:
   - microservices/get-put-call-option-chain.yaml
   - microservices/get-option-contracts.yaml
   - microservices/placeorder.yaml
+  - security/network-policies.yaml
   - strategies/msb-strategy.yaml
   - strategies/msb-strategy-backtest.yaml
   - strategies/msb-pts-strategy.yaml

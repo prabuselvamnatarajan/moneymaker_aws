@@ -1,0 +1,90 @@
+# NetworkPolicies for the moneymaker namespace.
+# Enforced on EKS by the VPC CNI network policy agent (terraform/prod/eks.tf,
+# aws_eks_addon.vpc_cni) and in CI by k3s's built-in policy controller.
+#
+# 1. No pod in the namespace may reach the EC2 instance metadata service.
+#    The node role behind it can read ECR and change ENIs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-instance-metadata
+  namespace: moneymaker
+  labels:
+    app.kubernetes.io/part-of: moneymaker
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector: {}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32
+---
+# 2. placeorder places real orders. Only pods labelled as order callers
+#    (the strategy services) may connect to it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: placeorder-ingress
+  namespace: moneymaker
+  labels:
+    app.kubernetes.io/part-of: moneymaker
+spec:
+  podSelector:
+    matchLabels:
+      app: placeorder
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              moneymaker.io/order-caller: "true"
+      ports:
+        - port: 80
+          protocol: TCP
+---
+# 3. get-funds-and-margin reads any user's broker funds by user id.
+#    Only placeorder needs it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: funds-and-margin-ingress
+  namespace: moneymaker
+  labels:
+    app.kubernetes.io/part-of: moneymaker
+spec:
+  podSelector:
+    matchLabels:
+      app: get-funds-and-margin
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: placeorder
+      ports:
+        - port: 80
+          protocol: TCP
+---
+# 4. get-orderbook reads any user's broker order book by user id and has no
+#    caller today. Nothing may connect until a caller with its own auth exists.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orderbook-ingress
+  namespace: moneymaker
+  labels:
+    app.kubernetes.io/part-of: moneymaker
+spec:
+  podSelector:
+    matchLabels:
+      app: get-orderbook
+  policyTypes:
+    - Ingress
+  ingress: []

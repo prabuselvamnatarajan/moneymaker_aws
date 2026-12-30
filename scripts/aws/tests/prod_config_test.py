@@ -223,5 +223,41 @@ class OrderCallers(unittest.TestCase):
         self.assertIn("PLACEORDER_STRATEGIES_TOKEN", required)
 
 
+class NetworkPolicies(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        docs = build_prod()
+        cls.policies = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "NetworkPolicy"}
+        cls.workloads = {d["metadata"]["name"]: d for d in docs if d["kind"] == "Deployment"}
+
+    def test_tc_sec_004_no_pod_reaches_instance_metadata(self):
+        spec = self.policies["deny-instance-metadata"]
+        self.assertEqual(spec["podSelector"], {})
+        self.assertEqual(spec["policyTypes"], ["Egress"])
+        blocks = [p["ipBlock"] for rule in spec["egress"] for p in rule["to"] if "ipBlock" in p]
+        self.assertEqual(blocks, [{"cidr": "0.0.0.0/0", "except": ["169.254.169.254/32"]}])
+
+    def test_tc_sec_017_only_order_callers_reach_placeorder(self):
+        spec = self.policies["placeorder-ingress"]
+        self.assertEqual(spec["podSelector"], {"matchLabels": {"app": "placeorder"}})
+        sources = [p for rule in spec["ingress"] for p in rule["from"]]
+        self.assertEqual(sources, [{"podSelector": {"matchLabels": {"moneymaker.io/order-caller": "true"}}}])
+        callers = {n for n, w in self.workloads.items()
+                   if w["spec"]["template"]["metadata"]["labels"].get("moneymaker.io/order-caller") == "true"}
+        senders = {n for n, w in self.workloads.items() if "PLACEORDER_API" in container_env(w)}
+        self.assertEqual(callers, senders, "every service that calls placeorder, and only those, carries the label")
+
+    def test_tc_sec_018_funds_and_orderbook_are_closed_to_other_pods(self):
+        funds = [p for rule in self.policies["funds-and-margin-ingress"]["ingress"] for p in rule["from"]]
+        self.assertEqual(funds, [{"podSelector": {"matchLabels": {"app": "placeorder"}}}])
+        self.assertEqual(self.policies["orderbook-ingress"].get("ingress", []), [])
+
+    def test_tc_sec_019_eks_enforces_network_policies(self):
+        tf = read("terraform/prod/eks.tf")
+        block = re.search(r'resource "aws_eks_addon" "vpc_cni" \{(.*?)\n\}', tf, re.S).group(1)
+        self.assertIn('addon_name                  = "vpc-cni"', block)
+        self.assertRegex(block, r'enableNetworkPolicy\s*=\s*"true"')
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
