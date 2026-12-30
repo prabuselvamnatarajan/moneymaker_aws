@@ -72,12 +72,20 @@ export function createOrderTracker({
 
     const ageOf = (rec) => now() - Date.parse(rec.submitted_at || new Date(now()).toISOString());
 
+    /**
+     * Release the cash, but keep the record (state NOT_PLACED) instead of
+     * forgetting the id: if the broker does hold the order after all (a late
+     * acceptance, or an order book we could not read), end-of-day
+     * reconciliation still matches it by reference and freezes the account,
+     * instead of listing it as a trade placed outside the platform.
+     */
     async function notPlaced(id, rec) {
         if (rec.account_id && rec.reserved) await reservations.release(rec.account_id, id);
-        await gate.release(id);
+        const next = { ...rec, state: LIVE_ORDER_STATES.NOT_PLACED, reserved: false, final_at: new Date(now()).toISOString() };
+        await gate.finish(id, next);
         await stopTracking(id);
-        journal.write({ ...rec, state: 'NOT_PLACED', final_at: new Date(now()).toISOString() });
-        logger.error(`Order ${id} (${rec.broker} ref ${rec.broker_ref}) was never placed at the broker; released.`);
+        journal.write(next);
+        logger.error(`Order ${id} (${rec.broker} ref ${rec.broker_ref}) was not found at the broker within ${UNKNOWN_GIVE_UP_MS / 1000} s; treated as never placed and its cash released.`);
     }
 
     async function finalize(id, rec, order, adapter, session) {
@@ -132,7 +140,7 @@ export function createOrderTracker({
 
     async function processOrder(id) {
         const rec = await gate.get(id);
-        if (!rec || TERMINAL_STATUSES.has(rec.state)) {
+        if (!rec || TERMINAL_STATUSES.has(rec.state) || rec.state === LIVE_ORDER_STATES.NOT_PLACED) {
             await stopTracking(id);
             return;
         }

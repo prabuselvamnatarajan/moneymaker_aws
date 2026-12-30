@@ -38,7 +38,7 @@ sequenceDiagram
     else unknown (timeout, 5xx)
         G->>R: state UNKNOWN, queue for resolution
         G-->>S: 504 (X-Order-Retry-Safe: false)
-        G->>B: look up by broker ref at ~1 s, 3 s, 10 s; adopt if found, release after 30 s
+        G->>B: look up by broker ref at ~1 s, 3 s, 10 s; adopt if found; after 30 s release the cash and keep the record as NOT_PLACED
     end
 ```
 
@@ -60,7 +60,7 @@ Rules that keep the ledger clean:
 | Instrument lists (Zerodha, Groww) | daily after 08:15 IST, and at startup if missing; one pod | `instruments:<broker>`, lock `maint_lock:instruments:*` |
 | End-of-day reconciliation | weekdays after 15:45 IST; one pod | report `broker_reconciliation:<date>` (7 days), lock `maint_lock:eod:<date>` |
 
-End-of-day compares every order of the day with the broker's order book: filled quantity differs, broker has no such order, or still open → mismatch (account frozen). Broker orders without our reference (placed in the broker's own app) are listed as `external`, not booked.
+End-of-day compares every order of the day with the broker's order book: filled quantity differs, broker has no such order, still open, or the broker holds an order we marked NOT_PLACED → mismatch (account frozen). Broker orders without our reference (placed in the broker's own app) are listed as `external`, not booked.
 
 The durable journal is BackTestApp `broker_orders` (`POST /api/broker-orders`, service token only; `GET /api/broker-orders?date=YYYY-MM-DD` for the user). States only move forward.
 

@@ -6,8 +6,9 @@
  * claims the key with SET NX; every later request with the same id gets the
  * recorded state back instead of a second broker call. The claim is released
  * only when the broker certainly holds no order (validation failure, definite
- * rejection, request never sent, or the resolver proved it was never placed),
- * so a later retry is allowed. An order whose outcome is unknown stays claimed.
+ * rejection, request never sent), so a later retry is allowed. An order whose
+ * outcome is unknown stays claimed; if it is still not found after 30 s it is
+ * kept as NOT_PLACED so end-of-day reconciliation can still match it.
  *
  * `broker_orders:open` lists orders not yet final; `broker_orders:day:<date>`
  * lists the day's orders for end-of-day reconciliation.
@@ -20,6 +21,8 @@ export const LIVE_ORDER_STATES = Object.freeze({
     FILLED: 'FILLED',
     CANCELLED: 'CANCELLED',
     REJECTED: 'REJECTED',
+    /** The broker reference was not found within 30 s of an unknown outcome. */
+    NOT_PLACED: 'NOT_PLACED',
 });
 
 export const FINAL_STATES = new Set(['FILLED', 'CANCELLED', 'REJECTED']);

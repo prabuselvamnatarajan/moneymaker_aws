@@ -101,7 +101,7 @@ describe('order tracker', () => {
         assert.equal(adapter.calls.findOrderByRef, 1);
     });
 
-    it('TC-PO-095: an unknown outcome not found within 30 s was never placed: everything is released', async () => {
+    it('TC-PO-095: an unknown outcome not found within 30 s: cash released, record kept as NOT_PLACED', async () => {
         const adapter = fakeAdapter('upstox', { byRef: () => null });
         const clock = { t: T0 + 1500 };
         const s = await setup({ adapter, state: 'UNKNOWN', clock });
@@ -109,9 +109,22 @@ describe('order tracker', () => {
         assert.equal(s.redis.zsets.get(TRACKING_KEY).get(s.id), clock.t + unknownDelayMs(1500));
         clock.t = T0 + UNKNOWN_GIVE_UP_MS + 1;
         await s.tracker.processOrder(s.id);
-        assert.equal(s.redis.data.has(liveOrderKey(s.id)), false, 'id released so the strategy may retry');
+        assert.equal(rec(s.redis).state, 'NOT_PLACED', 'kept for end-of-day matching');
+        assert.equal(s.redis.sets.get(OPEN_ORDERS_KEY)?.has(s.id) || false, false);
         assert.equal(s.reservations.held.size, 0);
         assert.equal(s.journal.at(-1).state, 'NOT_PLACED');
+        await s.tracker.processOrder(s.id);
+        assert.equal(adapter.calls.findOrderByRef, 2, 'not looked up again once given up');
+    });
+
+    it('TC-PO-101: a broker order carrying the reference of a NOT_PLACED order is a mismatch, not an outside trade', () => {
+        const ours = [{ client_order_id: 'c4', account_id: 'a3', broker_ref: 'R4', state: 'NOT_PLACED' }];
+        const broker = [{ broker_order_id: '4', broker_ref: 'R4', filled_quantity: 3, status: 'FILLED' }];
+        const { mismatches, external } = compareDay(ours, broker);
+        assert.deepEqual(mismatches.map((m) => [m.client_order_id, m.account_id, m.problem]), [['c4', 'a3', 'broker holds an order we treated as never placed']]);
+        assert.deepEqual(external, []);
+        assert.deepEqual(compareDay(ours, []).mismatches, [], 'no broker order: nothing to flag');
+        assert.deepEqual(compareDay([{ ...ours[0], broker_order_ids: ['x'] }], []).mismatches, []);
     });
 
     it('TC-PO-096: a failed ledger write is retried, then frozen and stopped after the cap', async () => {

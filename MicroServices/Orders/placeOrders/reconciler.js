@@ -30,12 +30,14 @@ export function compareDay(ourRecords, brokerOrders) {
         const slices = byRef.get(rec.broker_ref) || [];
         const filled = slices.reduce((s, o) => s + o.filled_quantity, 0);
         if (slices.length === 0) {
-            if (rec.broker_order_ids && rec.broker_order_ids.length) {
+            if (rec.state !== LIVE_ORDER_STATES.NOT_PLACED && rec.broker_order_ids && rec.broker_order_ids.length) {
                 mismatches.push({ client_order_id: rec.client_order_id, account_id: rec.account_id, problem: 'broker has no order with our reference', ours: rec.state });
             }
             continue;
         }
-        if (!FINAL_STATES.has(rec.state)) {
+        if (rec.state === LIVE_ORDER_STATES.NOT_PLACED) {
+            mismatches.push({ client_order_id: rec.client_order_id, account_id: rec.account_id, problem: 'broker holds an order we treated as never placed', broker_filled: filled });
+        } else if (!FINAL_STATES.has(rec.state)) {
             mismatches.push({ client_order_id: rec.client_order_id, account_id: rec.account_id, problem: `still ${rec.state} after the close`, broker_filled: filled });
         } else if ((rec.filled_quantity || 0) !== filled) {
             mismatches.push({ client_order_id: rec.client_order_id, account_id: rec.account_id, problem: 'filled quantity differs', ours: rec.filled_quantity || 0, broker_filled: filled });
