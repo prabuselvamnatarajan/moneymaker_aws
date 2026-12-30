@@ -56,6 +56,16 @@ build_backtestapp() {
   rm -rf "$target/strategy-sdk"
 }
 
+# The strategy runner loads the SDK runtime into every isolate.
+build_strategy_runner() {
+  target=$1
+  image_tag=$2
+  rm -rf "$target/strategy-sdk"
+  cp -r ./shared/strategy-sdk "$target/strategy-sdk"
+  docker build -t "$image_tag" "$target"
+  rm -rf "$target/strategy-sdk"
+}
+
 # Bake files that docker-compose bind-mounted into microservice containers.
 # mode:
 #   redis      — redis_operations only (upstock-login)

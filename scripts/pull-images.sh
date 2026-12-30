@@ -164,6 +164,7 @@ stream-to-client:latest
 msb-strategy:latest
 msb-pts-strategy:latest
 liquidity-sweep-strategy:latest
+strategy-runner:latest
 "
 
 if [ "$PROFILE" = "e2e" ]; then

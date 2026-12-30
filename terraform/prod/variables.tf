@@ -112,6 +112,7 @@ variable "ecr_repositories" {
     "msb-strategy",
     "msb-pts-strategy",
     "liquidity-sweep-strategy",
+    "strategy-runner",
   ]
 }
 

@@ -68,6 +68,7 @@ describe("strategy compiler: imports and dangerous names", () => {
     // Unicode escapes decode to the real name.
     rejects({ onInit: "    \\u0065val('1');" }, "banned-name");
     rejects({ onInit: "    (ctx as any).\\u0063onstructor;" }, "banned-name");
+    rejects({ helpers: "const __mm_handle = 1;" }, "banned-name");
     // A dynamic key cannot be known here; the sandbox contains it (TC-RUN-001).
     const r = run({ onInit: "    const key = String(ctx.now);\n    const v = (ctx.state as any)[key];" });
     assert.equal(r.ok, true, JSON.stringify(r.errors));

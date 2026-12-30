@@ -100,3 +100,4 @@ override.tf.json
 # Keep the prod ACM ARN placeholder tracked (matches *.env.* rule above)
 !k8s/overlays/prod/certificate-arn.env
 
+StrategyRuntime/runner/strategy-sdk

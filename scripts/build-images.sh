@@ -196,6 +196,9 @@ run_one_job() {
     backtestapp)
       build_backtestapp "$_ctx" "$_tag"
       ;;
+    runner)
+      build_strategy_runner "$_ctx" "$_tag"
+      ;;
     microservice)
       build_microservice "$_ctx" "$_tag" "${_extra:-auth}"
       ;;
@@ -255,6 +258,8 @@ register_full_jobs() {
   add_job strategy ./kafka/services/Strategies/MSB msb-strategy:latest
   add_job strategy ./kafka/services/Strategies/msb_pts msb-pts-strategy:latest
   add_job strategy ./kafka/services/Strategies/liquidity_sweep liquidity-sweep-strategy:latest
+
+  add_job runner ./StrategyRuntime/runner strategy-runner:latest
 }
 
 if [ "$PROFILE" = "e2e" ]; then

@@ -141,6 +141,8 @@ export function checkRules(ts, sf, { lineOffset = 0 } = {}) {
 
     if (ts.isIdentifier(node) && BANNED_NAMES.has(node.text)) {
       bannedName(node, node.text);
+    } else if (ts.isIdentifier(node) && node.text.startsWith('__mm')) {
+      add(node, 'banned-name', `Names starting with "__mm" are reserved for the platform.`, 'Rename it.');
     }
 
     if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
