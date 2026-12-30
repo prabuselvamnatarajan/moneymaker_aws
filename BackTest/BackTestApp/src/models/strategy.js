@@ -72,6 +72,18 @@ const strategySchema = new mongoose.Schema({
     unique: true,
     sparse: true, // strategies created before this field have none
   },
+  // builtin: one of the strategy services in the repo (MSB, msb_pts,
+  // liquidity_sweep). sdk: user code written in the Strategy Studio.
+  kind: {
+    type: String,
+    enum: ["builtin", "sdk"],
+    default: "builtin",
+  },
+  // Highest published version number (sdk strategies). 0 = none yet.
+  latest_version: {
+    type: Number,
+    default: 0,
+  },
   // Soft delete: other users' running deployments keep their strategy.
   deleted_at: {
     type: Date,

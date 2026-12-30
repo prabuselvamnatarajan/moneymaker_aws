@@ -5,6 +5,7 @@ node_modules/
 # Ignore exportedData in BackTest directory
 BackTest/exportedData
 BackTest/BackTestApp/shared
+BackTest/BackTestApp/strategy-sdk
 BackTest/shared
 
 # Build artifacts

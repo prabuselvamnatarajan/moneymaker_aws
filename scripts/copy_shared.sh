@@ -45,6 +45,17 @@ build_strategy() {
   rm -rf "$target/strategy"
 }
 
+# BackTestApp compiles user strategies against the SDK types and serves the
+# locked template to the editor, so the SDK is copied into its image.
+build_backtestapp() {
+  target=$1
+  image_tag=$2
+  rm -rf "$target/strategy-sdk"
+  cp -r ./shared/strategy-sdk "$target/strategy-sdk"
+  docker build -t "$image_tag" "$target"
+  rm -rf "$target/strategy-sdk"
+}
+
 # Bake files that docker-compose bind-mounted into microservice containers.
 # mode:
 #   redis      — redis_operations only (upstock-login)

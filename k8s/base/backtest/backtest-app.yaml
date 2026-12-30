@@ -168,15 +168,22 @@ spec:
                   name: common-env
                   key: BROKER_STATIC_IPS
                   optional: true
+            # Strategy Studio compile workers: each is a thread capped at 256 MB heap
+            # and 5 s per job (see src/services/strategyCompiler). Memory limit below
+            # leaves room for both workers plus the API.
+            - name: STRATEGY_COMPILE_WORKERS
+              value: "2"
+            - name: STRATEGY_COMPILE_TIMEOUT_MS
+              value: "5000"
           volumeMounts:
             - name: shared
               mountPath: /shared
           resources:
             requests:
               cpu: 100m
-              memory: 256Mi
+              memory: 384Mi
             limits:
-              memory: 512Mi
+              memory: 1Gi
           startupProbe:
             httpGet:
               path: /health

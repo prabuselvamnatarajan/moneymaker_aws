@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
 import Strategy from "../models/strategy.js";
+import "../models/strategyDraft.js";
+import "../models/strategyVersion.js";
 import { parseQueryParams } from "../utils/queryHelper.js";
 import { pickAllowedFields } from "../utils/updateHelper.js";
 import { createClient } from "redis";
@@ -13,6 +15,7 @@ import {
   presentStrategy,
 } from "../utils/strategyAccess.js";
 import { recordAudit } from "./audit.js";
+import { createInitialDraft } from "./strategyCode.js";
 
 const USER_UPDATABLE_FIELDS = ["strategy_name", "strategy_description", "is_active", "target_pts", "sl_pts", "advance_trade_decision", "target_type", "target_pct", "sl_pct"];
 const ADMIN_UPDATABLE_FIELDS = [...USER_UPDATABLE_FIELDS];
@@ -39,8 +42,15 @@ export const createStrategy = async (userId, strategyData) => {
   // Server-owned fields are never taken from the request.
   delete data.runtime_key;
   delete data.deleted_at;
+  delete data.latest_version;
+  if (data.kind !== undefined && !["builtin", "sdk"].includes(data.kind)) {
+    const err = new Error("kind must be builtin or sdk");
+    err.statusCode = 400;
+    throw err;
+  }
   const strategy = new Strategy({ ...data, user_id: userId });
   const saved = await strategy.save();
+  if (saved.kind === "sdk") await createInitialDraft(saved);
   await recordAudit(userId, "strategy.create", "strategy", saved._id, {
     visibility: saved.visibility,
     share_source: saved.share_source,
@@ -199,7 +209,10 @@ export const deleteStrategy = async (userId, id, isAdmin = false) => {
   // Step 4: Delete all deployments for this strategy
   await Deployment.deleteMany(deploymentQuery);
 
-  // Step 5: Delete the strategy template itself
+  // Step 5: Delete the strategy, its draft and its published versions.
+  // Nothing else references them once the deployments are gone.
+  await mongoose.model("StrategyDraft").deleteMany({ strategy_id: strategy._id });
+  await mongoose.model("StrategyVersion").deleteMany({ strategy_id: strategy._id });
   await Strategy.deleteOne({ _id: strategy._id });
 
   console.log(`[Strategy Service] Cascading delete complete for strategy ${strategy.strategy_name}: removed ${deploymentIds.length} deployments and all associated trades/positions/ledgers.`);

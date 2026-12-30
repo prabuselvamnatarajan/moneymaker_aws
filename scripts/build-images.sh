@@ -193,6 +193,9 @@ run_one_job() {
     strategy)
       build_strategy "$_ctx" "$_tag"
       ;;
+    backtestapp)
+      build_backtestapp "$_ctx" "$_tag"
+      ;;
     microservice)
       build_microservice "$_ctx" "$_tag" "${_extra:-auth}"
       ;;
@@ -215,7 +218,7 @@ run_one_job() {
 
 register_e2e_jobs() {
   add_job appinit ./appInit appinit:latest
-  add_job plain ./BackTest/BackTestApp backtestapp:latest
+  add_job backtestapp ./BackTest/BackTestApp backtestapp:latest
   add_job plain ./BackTest/BackTestUI backtestui:latest
 }
 
@@ -243,7 +246,7 @@ register_full_jobs() {
 
   add_job plain ./BackTest/BacktestStreamer backteststreamer:latest
   add_job plain ./BackTest/BacktestClient backtestclient:latest
-  add_job plain ./BackTest/BackTestApp backtestapp:latest
+  add_job backtestapp ./BackTest/BackTestApp backtestapp:latest
   add_job plain ./BackTest/BackTestUI backtestui:latest
   add_job plain ./ScheduledServices/ExportToFile exporttofile:latest
 
