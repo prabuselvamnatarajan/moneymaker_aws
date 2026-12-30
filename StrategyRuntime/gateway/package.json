@@ -1,0 +1,13 @@
+{
+  "name": "strategy-gateway",
+  "version": "1.0.0",
+  "description": "The only trusted path between user strategy runners and the platform: data in, checked orders out.",
+  "type": "module",
+  "main": "src/server.js",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test __tests__/*.test.js"
+  },
+  "license": "UNLICENSED"
+}
