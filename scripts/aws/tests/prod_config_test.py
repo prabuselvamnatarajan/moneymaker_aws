@@ -187,6 +187,14 @@ class PublicRoutes(unittest.TestCase):
             if os.path.exists(os.path.join(ROOT, rel)):
                 self.assert_internal_only(read(rel), rel)
 
+    def test_tc_sec_020_proxy_refuses_the_gateway_only_api(self):
+        for rel in ("k8s/base/files/nginx.conf", "certs/nginx.conf", "certs/nginx.ci.conf",
+                    "certs/nginx.ci.k8s.conf", "k8s/overlays/ci/files/nginx.conf"):
+            conf = read(rel)
+            routes = conf.count("location /backtestapp/ {")
+            blocks = len(re.findall(r"location ~\* \^/backtestapp/\+internal\(/\|\$\) \{\s*return 404;", conf))
+            self.assertEqual(blocks, routes, "%s must refuse /backtestapp/internal in every server" % rel)
+
     def test_tc_infra_011_check_catches_an_exposed_route(self):
         conf = "location /placeorder {\n  proxy_pass http://placeorder:80/;\n}"
         self.assertEqual(public_proxy_targets(conf) & set(INTERNAL_ONLY_UPSTREAMS), {"placeorder"})

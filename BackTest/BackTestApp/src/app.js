@@ -1,3 +1,4 @@
+import gatewayInternalRoutes from "./routes/gatewayInternalRoute.js";
 import express from "express";
 import bodyParser from "body-parser";
 import mongoose from "mongoose";
@@ -106,6 +107,7 @@ app.use("/external-brokers", externalBrokerRoutes);
 app.use("/broker-orders", brokerOrderRoutes);
 app.use("/volumes", volumeRoutes);
 app.use("/docker", dockerRoutes);
+app.use("/internal/strategy-gateway", gatewayInternalRoutes);
 
 // --- Mount routes at /api prefix ---
 app.use("/api/auth", authRoutes);
