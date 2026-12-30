@@ -16,6 +16,7 @@ resources:
   - data/mongo2.yaml
   - data/mongo3.yaml
   - data/redis.yaml
+  - data/redis-secrets.yaml
   - gateway/reverse-proxy.yaml
   - gateway/ingress.yaml
   - backtest/backtest-data.yaml

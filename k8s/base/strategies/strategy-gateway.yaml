@@ -30,6 +30,7 @@ spec:
     metadata:
       labels:
         app: strategy-gateway
+        moneymaker.io/secrets-redis: ro
         app.kubernetes.io/part-of: moneymaker
         moneymaker.io/order-caller: "true"
     spec:
@@ -81,6 +82,11 @@ spec:
                 secretKeyRef:
                   name: moneymaker-secrets
                   key: REDIS_URL
+            - name: SECRETS_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: SECRETS_REDIS_RO_URL
             - name: KAFKA_BROKERS
               valueFrom:
                 configMapKeyRef:

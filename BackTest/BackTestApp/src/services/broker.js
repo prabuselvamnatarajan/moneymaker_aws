@@ -53,8 +53,9 @@ function normalizeUpstoxCredentials(existingCredentials = {}, incomingCredential
   return normalized;
 }
 
-async function withRedisClient(callback) {
-  const redisUrl = process.env.REDIS_URL;
+// Upstox tokens live in the secrets Redis; broker_updates goes to the main one.
+async function withRedisClient(callback, { secrets = true } = {}) {
+  const redisUrl = (secrets && process.env.SECRETS_REDIS_URL) || process.env.REDIS_URL;
   if (!redisUrl) {
     console.warn("[Broker Service] REDIS_URL not set, skipping Redis token cleanup.");
     return;
@@ -111,14 +112,13 @@ async function clearBrokerAccessToken(broker) {
       await client.del(`${DEFAULT_REDIS_KEY}:admin`);
       await client.del(`${DEFAULT_REDIS_KEY}:org`);
     }
-
-    const payload = JSON.stringify({
-      event: "broker_updated",
-      userId: broker.user_id || "",
-      brokerId: broker.external_broker_id || "upstox",
-    });
-    await client.publish("broker_updates", payload);
   });
+  const payload = JSON.stringify({
+    event: "broker_updated",
+    userId: broker.user_id || "",
+    brokerId: broker.external_broker_id || "upstox",
+  });
+  await withRedisClient((client) => client.publish("broker_updates", payload), { secrets: false });
 
   // After clearing an admin token, try to repopulate org keys from another valid admin broker.
   if (ownerIsAdmin) {
@@ -265,13 +265,13 @@ export async function syncOrgAccessTokenIfAdmin(userOrUserId) {
           await client.set(`redis_upstox_access_token:${targetUserId}`, broker.access_token);
         }
 
-        const payload = JSON.stringify({
-          event: "broker_updated",
-          userId: targetUserId,
-          brokerId: "upstox",
-        });
-        await client.publish("broker_updates", payload);
       });
+      const payload = JSON.stringify({
+        event: "broker_updated",
+        userId: targetUserId,
+        brokerId: "upstox",
+      });
+      await withRedisClient((client) => client.publish("broker_updates", payload), { secrets: false });
       console.log(`[Broker Service] Synced Org/Admin Upstox access token to Redis for admin user: ${targetUserId}`);
     }
   } catch (err) {

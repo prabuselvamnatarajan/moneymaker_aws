@@ -8,6 +8,7 @@ let redisOpsLoaded = false;
 let RedisClient, RedisString;
 let redisClientInstance = null;
 let redisString = null;
+let pubClientInstance = null;
 let authorisedClient = null;
 
 const DEFAULT_REDIS_KEY = 'redis_upstox_access_token';
@@ -48,12 +49,27 @@ async function ensureRedisOps() {
     redisOpsLoaded = true;
 }
 
+// Broker tokens live in the secrets Redis (SECRETS_REDIS_URL), which only
+// token-using services can reach. REDIS_URL is the fallback for local runs.
 function getRedisClientInstance() {
     if (!redisClientInstance) {
-        const redisUrl = process.env.REDIS_URL;
+        const redisUrl = process.env.SECRETS_REDIS_URL || process.env.REDIS_URL;
         redisClientInstance = new RedisClient(redisUrl ? { url: redisUrl } : {});
     }
     return redisClientInstance;
+}
+
+// Pub/sub notifications stay on the main Redis, where their subscribers are.
+async function getPubClient() {
+    if (!process.env.SECRETS_REDIS_URL) {
+        await ensureRedisString();
+        return redisClientInstance.getClient();
+    }
+    if (!pubClientInstance) {
+        pubClientInstance = new RedisClient(process.env.REDIS_URL ? { url: process.env.REDIS_URL } : {});
+        await pubClientInstance.connect();
+    }
+    return pubClientInstance.getClient();
 }
 
 async function getUpstoxClient() {
@@ -341,8 +357,8 @@ async function invalidateUserAccessToken(userId) {
 async function publishBrokerUpdated(userId) {
     if (!userId) return;
     try {
-        await ensureRedisString();
-        const client = redisClientInstance.getClient();
+        await ensureRedisOps();
+        const client = await getPubClient();
         const payload = JSON.stringify({
             event: 'broker_updated',
             userId: String(userId),

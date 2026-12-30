@@ -32,6 +32,7 @@ spec:
     metadata:
       labels:
         app: placeorder
+        moneymaker.io/secrets-redis: rw
         app.kubernetes.io/part-of: moneymaker
     spec:
       initContainers:
@@ -74,6 +75,11 @@ spec:
                 secretKeyRef:
                   name: moneymaker-secrets
                   key: REDIS_URL
+            - name: SECRETS_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: SECRETS_REDIS_URL
             - name: MONGODB_URI
               valueFrom:
                 secretKeyRef:

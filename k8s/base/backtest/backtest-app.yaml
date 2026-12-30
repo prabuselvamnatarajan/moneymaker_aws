@@ -68,6 +68,7 @@ spec:
     metadata:
       labels:
         app: backtest-app
+        moneymaker.io/secrets-redis: rw
         app.kubernetes.io/part-of: moneymaker
     spec:
       serviceAccountName: backtest-app
@@ -135,6 +136,11 @@ spec:
                 secretKeyRef:
                   name: moneymaker-secrets
                   key: REDIS_URL
+            - name: SECRETS_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: SECRETS_REDIS_URL
             - name: KAFKA_BROKERS
               valueFrom:
                 configMapKeyRef:

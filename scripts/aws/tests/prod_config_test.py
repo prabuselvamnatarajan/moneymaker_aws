@@ -369,5 +369,71 @@ class StrategyGateway(unittest.TestCase):
         self.assertEqual(container_env(self.gw)["STRATEGY_GATEWAY_TOKEN"]["valueFrom"]["secretKeyRef"]["key"], "STRATEGY_GATEWAY_TOKEN")
 
 
+SECRETS_RW = {
+    "backtest-app", "placeorder", "upstock-login", "get-ltp", "get-ohlc", "get-fullmarketquote",
+    "get-funds-and-margin", "get-orderbook", "get-option-contracts", "get-put-call-option-chain",
+    "connect-upstox-web-socket",
+}
+
+
+class SecretsRedis(unittest.TestCase):
+    """Phase 6a: broker tokens live in their own Redis, reachable only by the services that call brokers."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = build_prod()
+        cls.workloads = {d["metadata"]["name"]: d for d in cls.docs if d["kind"] in ("Deployment", "StatefulSet")}
+        cls.policies = {d["metadata"]["name"]: d["spec"] for d in cls.docs if d["kind"] == "NetworkPolicy"}
+        cls.redis = cls.workloads["redis-secrets"]["spec"]["template"]["spec"]
+
+    def test_tc_sec_024_default_user_is_off_and_users_are_scoped(self):
+        args = self.redis["containers"][0]["args"]
+        joined = " ".join(args)
+        self.assertIn("--user default off", joined)
+        rw = args[args.index("secrets_rw"):args.index("secrets_ro")]
+        ro = args[args.index("secrets_ro"):]
+        for user in (rw, ro):
+            self.assertIn("-@all", user)
+            self.assertIn("resetchannels", user)
+            self.assertFalse([a for a in user if a.startswith("~*") or a in ("+@all", "allkeys", "+@admin", "+@dangerous", "+keys", "+flushall", "+config")])
+        self.assertEqual([a for a in rw if "~" in a], ["~redis_upstox_access_token*", "~broker_session:*", "~broker_login_lock:*"])
+        self.assertEqual([a for a in ro if "~" in a], ["%R~redis_upstox_access_token*"])
+        self.assertEqual({a for a in ro if a.startswith("+")}, {"+@connection", "+get", "+mget"})
+
+    def test_tc_sec_025_only_broker_callers_have_the_secrets_redis(self):
+        holders = {n for n, w in self.workloads.items() if "SECRETS_REDIS_URL" in container_env(w)}
+        self.assertEqual(holders, SECRETS_RW | {"strategy-gateway"})
+        for name in SECRETS_RW:
+            env = container_env(self.workloads[name])
+            self.assertEqual(env["SECRETS_REDIS_URL"]["valueFrom"]["secretKeyRef"]["key"], "SECRETS_REDIS_URL", name)
+            self.assertEqual(self.workloads[name]["spec"]["template"]["metadata"]["labels"]["moneymaker.io/secrets-redis"], "rw", name)
+        gw = self.workloads["strategy-gateway"]
+        self.assertEqual(container_env(gw)["SECRETS_REDIS_URL"]["valueFrom"]["secretKeyRef"]["key"], "SECRETS_REDIS_RO_URL")
+        self.assertEqual(gw["spec"]["template"]["metadata"]["labels"]["moneymaker.io/secrets-redis"], "ro")
+
+    def test_tc_sec_026_network_policy_admits_only_labelled_pods(self):
+        spec = self.policies["redis-secrets-ingress"]
+        self.assertEqual(spec["podSelector"]["matchLabels"], {"app": "redis-secrets"})
+        self.assertEqual(spec["policyTypes"], ["Ingress"])
+        (rule,) = spec["ingress"]
+        (peer,) = rule["from"]
+        self.assertEqual(peer["podSelector"]["matchExpressions"], [{"key": "moneymaker.io/secrets-redis", "operator": "In", "values": ["rw", "ro"]}])
+        labelled = {n for n, w in self.workloads.items() if "moneymaker.io/secrets-redis" in w["spec"]["template"]["metadata"].get("labels", {})}
+        self.assertEqual(labelled, SECRETS_RW | {"strategy-gateway"})
+
+    def test_tc_sec_027_hardened_pod_and_no_host_port(self):
+        c = self.redis["containers"][0]
+        self.assertTrue(self.redis["securityContext"]["runAsNonRoot"])
+        self.assertTrue(c["securityContext"]["readOnlyRootFilesystem"])
+        self.assertFalse(c["securityContext"]["allowPrivilegeEscalation"])
+        self.assertFalse(self.redis["automountServiceAccountToken"])
+        self.assertFalse(any("hostPort" in p for p in c["ports"]))
+
+    def test_tc_sec_028_prod_deploy_requires_the_secrets_redis_keys(self):
+        required = re.search(r'^REQUIRED_SECRET_KEYS="([^"]*)"', read("scripts/aws/deploy-prod.sh"), re.M).group(1).split()
+        for key in ("SECRETS_REDIS_RW_PASSWORD", "SECRETS_REDIS_RO_PASSWORD", "SECRETS_REDIS_URL", "SECRETS_REDIS_RO_URL"):
+            self.assertIn(key, required)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

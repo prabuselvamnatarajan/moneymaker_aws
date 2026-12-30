@@ -88,3 +88,31 @@ spec:
   policyTypes:
     - Ingress
   ingress: []
+---
+# Broker tokens and sessions (redis-secrets). Only pods labelled
+# moneymaker.io/secrets-redis (rw: BackTestApp, placeorder, Upstox login,
+# market-data services; ro: strategy-gateway) may connect. Strategy,
+# consumer and runner pods have no route to it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-secrets-ingress
+  namespace: moneymaker
+  labels:
+    app.kubernetes.io/part-of: moneymaker
+spec:
+  podSelector:
+    matchLabels:
+      app: redis-secrets
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: moneymaker.io/secrets-redis
+                operator: In
+                values: ["rw", "ro"]
+      ports:
+        - port: 6379
+          protocol: TCP

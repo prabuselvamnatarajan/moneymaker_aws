@@ -199,6 +199,9 @@ async function getUpstoxBrokerFromDb(userId, { requireSecret = false, brokerId =
     };
 }
 
+let RedisClientClassRef = null;
+let RedisStringClassRef = null;
+
 async function getRedisString() {
     if (!redisString) {
         let RedisClientClass, RedisStringClass;
@@ -211,6 +214,8 @@ async function getRedisString() {
             RedisClientClass = redisModule.RedisClient;
             RedisStringClass = redisModule.RedisString;
         }
+        RedisClientClassRef = RedisClientClass;
+        RedisStringClassRef = RedisStringClass;
         const redisUrl = requireEnv('REDIS_URL');
         redisClientInstance = new RedisClientClass({ url: redisUrl });
         await redisClientInstance.connect();
@@ -347,8 +352,23 @@ async function persistAccessTokenInMongo(userId, accessToken, brokerId = null) {
     console.log(`Access token updated in MongoDB brokers collection for user: ${cleanUserId}`);
 }
 
+// Tokens go to the secrets Redis (SECRETS_REDIS_URL), which strategy and
+// consumer pods cannot reach; broker_updates stays on the main Redis.
+let secretsRedisString = null;
+async function getSecretsRedisString() {
+    const url = process.env.SECRETS_REDIS_URL;
+    if (!url) return getRedisString();
+    if (!secretsRedisString) {
+        await getRedisString(); // loads the Redis classes
+        const instance = new RedisClientClassRef({ url });
+        await instance.connect();
+        secretsRedisString = new RedisStringClassRef(instance.getClient());
+    }
+    return secretsRedisString;
+}
+
 async function setAccessTokenInRedis(accessToken, userId) {
-    const redis = await getRedisString();
+    const redis = await getSecretsRedisString();
     const userKey = `redis_upstox_access_token:${userId}`;
 
     await redis.set(userKey, accessToken);

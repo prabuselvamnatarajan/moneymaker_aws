@@ -63,6 +63,16 @@ try {
     }
 
     try {
+      const { purgeSecretsFromMainRedis, getSharedRedisClient } = await import("./utils/sharedRedis.js");
+      const main = getSharedRedisClient();
+      for (let i = 0; main && i < 40 && !main.isReady; i++) await new Promise((r) => setTimeout(r, 100));
+      const removed = await purgeSecretsFromMainRedis(main);
+      if (removed) console.log(`✅ Removed ${removed} broker token keys left in the main Redis`);
+    } catch (err) {
+      console.error("⚠️ Failed to clear broker tokens from the main Redis:", err.message);
+    }
+
+    try {
       const { ensureBuiltinSdkStrategies } = await import("./services/builtinSdkStrategies.js");
       const { skipped, results } = await ensureBuiltinSdkStrategies();
       if (skipped) console.log(`ℹ️ Built-in Studio strategies not published: ${skipped}`);

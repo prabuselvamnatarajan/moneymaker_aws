@@ -24,7 +24,7 @@ import { resolveBalanceAfterLiveOrder } from './resolveBalanceAfterLiveOrder.js'
 import { isMissingRequiredOrderFields, isMissingClientOrderId, isUnsupportedOrderType } from './orderValidation.js';
 import { createOrderFlow, closingBalanceOf } from './orderFlow.js';
 import { createLiveOrderGate } from './liveOrderGate.js';
-import { getRedisClient, closeRedisClient } from './redisClient.js';
+import { getRedisClient, closeRedisClient, getSecretsRedisClient, closeSecretsRedisClient } from './redisClient.js';
 import { createBrokerRegistry } from './brokers/registry.js';
 import { createUpstoxAdapter } from './brokers/upstox.js';
 import { createZerodhaAdapter } from './brokers/zerodha.js';
@@ -42,7 +42,7 @@ import { createCallerAuth } from './callerAuth.js';
 import { createDeploymentIdentity } from './deploymentIdentity.js';
 
 const timeouts = { orderTimeoutMs: BROKER_ORDER_TIMEOUT_MS, readTimeoutMs: BROKER_READ_TIMEOUT_MS };
-const sessions = createSessionStore(getRedisClient);
+const sessions = createSessionStore(getSecretsRedisClient);
 const lookupInstrument = createInstrumentLookup(getRedisClient);
 
 /** Every broker the gateway can route LIVE orders to, by the account broker's external_broker_id. */
@@ -164,7 +164,7 @@ if (process.env.NODE_ENV !== 'test') {
     const shutdown = () => {
         maintenance.stop();
         server.close(() => {
-            Promise.allSettled([disconnectProducer(), closeRedisClient()]).finally(() => process.exit(0));
+            Promise.allSettled([disconnectProducer(), closeRedisClient(), closeSecretsRedisClient()]).finally(() => process.exit(0));
         });
     };
     process.on('SIGTERM', shutdown);

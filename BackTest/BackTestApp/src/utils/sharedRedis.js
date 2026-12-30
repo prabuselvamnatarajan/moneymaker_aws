@@ -48,11 +48,57 @@ export async function closeSharedRedisClient() {
   const c = client;
   client = null;
   if (c) await c.quit().catch(() => c.disconnect?.().catch(() => {}));
+  const s = secretsClient;
+  secretsClient = null;
+  if (s && s !== c) await s.quit().catch(() => s.disconnect?.().catch(() => {}));
+}
+
+/**
+ * Broker tokens and sessions live in a separate Redis (SECRETS_REDIS_URL)
+ * that only BackTestApp, the order service, the Upstox login and the market
+ * data services can reach. Strategy and consumer pods have no route or
+ * password for it. Without SECRETS_REDIS_URL (local runs) this is the
+ * shared client.
+ */
+let secretsClient = null;
+
+export function getSecretsRedisClient() {
+  const url = process.env.SECRETS_REDIS_URL;
+  if (!url) return getSharedRedisClient();
+  if (!secretsClient) {
+    secretsClient = factory({ url, disableOfflineQueue: true });
+    secretsClient.on("error", logError);
+    secretsClient.connect().catch(logError);
+  }
+  return secretsClient;
+}
+
+/**
+ * Once broker secrets have their own Redis, remove any copies left in the
+ * main Redis (written before the move), so strategy pods can't read them.
+ * Returns the number of keys removed.
+ */
+export async function purgeSecretsFromMainRedis(client = getSharedRedisClient()) {
+  if (!process.env.SECRETS_REDIS_URL || !client) return 0;
+  let removed = 0;
+  for (const match of ["redis_upstox_access_token*", "broker_session:*"]) {
+    for await (const batch of client.scanIterator({ MATCH: match, COUNT: 200 })) {
+      const keys = Array.isArray(batch) ? batch : [batch];
+      if (keys.length) removed += await client.del(keys);
+    }
+  }
+  return removed;
+}
+
+export function getReadySecretsRedisClient() {
+  const c = getSecretsRedisClient();
+  return c && c.isReady ? c : null;
 }
 
 /** Test hook: swap the client factory and drop any existing client. */
 export function __setRedisClientFactoryForTests(nextFactory) {
   factory = nextFactory || createClient;
   client = null;
+  secretsClient = null;
   lastErrorLogAt = 0;
 }

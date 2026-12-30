@@ -35,6 +35,13 @@ export async function main(env = process.env) {
   const redis = createClient({ url: required('REDIS_URL') });
   redis.on('error', (e) => console.error('redis:', e.message));
   await redis.connect();
+  // The market-data token is in the secrets Redis; the gateway only reads it.
+  let secrets = redis;
+  if (env.SECRETS_REDIS_URL) {
+    secrets = createClient({ url: env.SECRETS_REDIS_URL });
+    secrets.on('error', (e) => console.error('secrets redis:', e.message));
+    await secrets.connect();
+  }
 
   const store = createRedisStore(redis);
   let manager;
@@ -54,7 +61,7 @@ export async function main(env = process.env) {
   manager = createManager({
     backtestApp, runners, store, market, orders,
     makeRunnerClient: createRunnerClient,
-    warmup: createUpstoxWarmup({ getToken: () => readMarketToken(redis) }),
+    warmup: createUpstoxWarmup({ getToken: () => readMarketToken(secrets) }),
     onBacktestDone: async (id, runId, last) => {
       await redis.set(`backtest_completed:${id}`, JSON.stringify({
         completed: true, run_id: runId, last_ltp: last.lastLtp > 0 ? last.lastLtp : null, last_tick_at: last.lastTickAt > 0 ? last.lastTickAt : null,
@@ -102,6 +109,7 @@ export async function main(env = process.env) {
     await consumer.disconnect().catch(() => {});
     // Runner pods stay; the next gateway picks them up by recreating them.
     await redis.quit().catch(() => {});
+    if (secrets !== redis) await secrets.quit().catch(() => {});
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);
