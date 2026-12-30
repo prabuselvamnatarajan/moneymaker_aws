@@ -192,13 +192,17 @@ export function mapDeployment(backendDeployment: any, metrics: any = null): Stra
     winRate: isNaN(winRateVal) ? 0.0 : winRateVal,
     lastDeployTime: backendDeployment.start_time || backendDeployment.created_at || new Date().toISOString(),
     openPositions: 0, // Fallback placeholder
-    symbols: [backendDeployment.symbol || 'NSE_INDEX|Nifty 50'],
+    symbols: Array.isArray(backendDeployment.symbols) && backendDeployment.symbols.length
+      ? backendDeployment.symbols.map((s: any) => s.symbol)
+      : [backendDeployment.symbol || 'NSE_INDEX|Nifty 50'],
     description: backendDeployment.notes || 'Algorithmic deployment workload.',
     accountId: backendDeployment.account_id ? String(backendDeployment.account_id) : undefined,
     useFullAmount: !!backendDeployment.use_full_amount,
     lotSize: backendDeployment.lot_size != null ? Number(backendDeployment.lot_size) : null,
     noOfLots: backendDeployment.no_of_lots != null ? Number(backendDeployment.no_of_lots) : 1,
     timeframe: backendDeployment.timeframe || '1m',
+    strategyVersionId: backendDeployment.strategy_version_id ? String(backendDeployment.strategy_version_id) : undefined,
+    rawStatus: backendDeployment.current_status,
     symbolControl: sc
       ? {
           enabled: !!sc.enabled,

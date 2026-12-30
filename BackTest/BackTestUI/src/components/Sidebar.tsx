@@ -6,7 +6,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   LayoutDashboard, TableProperties, Landmark, Cpu, LineChart, 
-  Clock, Globe, X, Layers, ChevronDown, Search, HardDrive, Terminal
+  Clock, Globe, X, Layers, ChevronDown, Search, HardDrive, Terminal, Code2, Compass
 } from 'lucide-react';
 import { ViewScreen, Account, Strategy, SymbolData } from '../types';
 
@@ -185,6 +185,34 @@ export default function Sidebar({
             >
               <TableProperties className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>Transactions Ledger</span>
+            </button>
+
+            <button
+              id="nav-my-strategies-btn"
+              onClick={() => handleNav('my-strategies')}
+              aria-current={activeScreen === 'my-strategies' || activeScreen === 'strategy-studio' ? 'page' : undefined}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                activeScreen === 'my-strategies' || activeScreen === 'strategy-studio'
+                  ? 'bg-slate-900 text-white shadow-xs border-l-2 border-indigo-500 pl-2.5'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/50'
+              }`}
+            >
+              <Code2 className="w-4 h-4 text-indigo-400 shrink-0" />
+              <span>My Strategies</span>
+            </button>
+
+            <button
+              id="nav-explore-btn"
+              onClick={() => handleNav('explore-strategies')}
+              aria-current={activeScreen === 'explore-strategies' ? 'page' : undefined}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                activeScreen === 'explore-strategies'
+                  ? 'bg-slate-900 text-white shadow-xs border-l-2 border-indigo-500 pl-2.5'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/50'
+              }`}
+            >
+              <Compass className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>Explore</span>
             </button>
 
             <button

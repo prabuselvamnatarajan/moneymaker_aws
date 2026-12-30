@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import RuntimePanel from './studio/RuntimePanel';
 import React, { useEffect, useState } from 'react';
 import { 
   Play, Pause, Square, TrendingUp, TrendingDown, Target, Zap, 
@@ -249,6 +250,9 @@ export default function StrategyDetailsView({
           {strategy.name}
         </button>
       </div>
+
+      {/* Strategy Studio deployments: runtime status and the strategy's log */}
+      {strategy.strategyVersionId && <RuntimePanel deploymentId={strategy.id} />}
 
       {/* Main header block */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-950 p-4 sm:p-6 rounded-xl border border-slate-800 font-sans">

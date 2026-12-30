@@ -5,7 +5,7 @@
 
 import type { BrokerSetupInfo, BrokerStatusItem, BrokerTestResult } from './types';
 
-const BASE_URL = '/backtestapp';
+export const BASE_URL = '/backtestapp';
 
 // Custom authentication error class to identify session invalidation/expiration
 export class AuthError extends Error {
@@ -113,7 +113,7 @@ window.fetch = async function (input, init) {
 };
 
 // Helper to get authorization headers
-function getHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
+export function getHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
   const token = localStorage.getItem('accessToken');
   return {
     'Content-Type': 'application/json',
