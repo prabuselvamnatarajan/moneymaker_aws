@@ -102,6 +102,8 @@ app.post('/', async (req, res) => {
     // Only known services may call; nothing about the order is read first.
     const auth = authenticateCaller(req.headers);
     if (!auth.ok) {
+        // One line for CloudWatch metric filters (terraform/prod/monitoring.tf).
+        console.warn(`MM_EVENT ${JSON.stringify({ event: 'order_caller_refused', status: auth.status })}`);
         res.set(RETRY_SAFE_HEADER, 'false');
         return res.status(auth.status).send(auth.message);
     }

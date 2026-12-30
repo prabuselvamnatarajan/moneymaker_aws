@@ -39,6 +39,8 @@ export class DeploymentSession {
   async fail(reason, message) {
     if (this.stopped) return;
     this.stopped = { reason, message };
+    // One line for CloudWatch metric filters (terraform/prod/monitoring.tf).
+    console.warn(`MM_EVENT ${JSON.stringify({ event: 'strategy_failed', deployment_id: String(this.deployment.deployment_id), reason })}`);
     await this.deps.logs.append(this.deployment.deployment_id, [{ level: 'error', message: `Stopped: ${message}` }]);
     await this.deps.status.markFailed(this.deployment.deployment_id, reason, message);
   }
@@ -142,6 +144,7 @@ export class DeploymentSession {
       eventSeq: event.seq,
       now: event.ts,
     });
+    for (const r of refused) console.warn(`MM_EVENT ${JSON.stringify({ event: 'order_intent_refused', deployment_id: String(id), reason: r.reason })}`);
     for (const r of refused) lines.push({ level: 'warn', message: `Order refused (${r.reason}): ${JSON.stringify(r.intent).slice(0, 200)}` });
     for (const o of orders.filter((x) => x.clamped)) lines.push({ level: 'warn', message: `SELL ${o.symbol} reduced to ${o.quantity}, the quantity held.` });
     await deps.logs.append(id, lines);

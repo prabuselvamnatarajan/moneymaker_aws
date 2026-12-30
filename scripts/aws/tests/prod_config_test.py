@@ -504,5 +504,39 @@ class KafkaAuth(unittest.TestCase):
             self.assertIn(key, required)
 
 
+class Monitoring(unittest.TestCase):
+    """Phase 6c: CloudWatch monitoring is opt-in and its filters match what the services log."""
+
+    tf = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tf = read("terraform/prod/monitoring.tf")
+
+    def test_tc_mon_001_off_by_default_and_every_resource_is_gated(self):
+        self.assertEqual(tf_default("enable_monitoring"), "false")
+        for block in re.findall(r'^(resource|data) "[^"]+" "[^"]+" \{\n(.*?)^\}', self.tf, re.M | re.S):
+            body = block[1]
+            self.assertTrue(re.search(r"^\s*(count|for_each)\s*=", body, re.M), body[:80])
+
+    def test_tc_mon_002_metric_filters_match_the_logged_events(self):
+        logged = set()
+        for rel in ("MicroServices/Orders/placeOrders/server.js", "StrategyRuntime/gateway/src/session.js"):
+            logged |= set(re.findall(r"MM_EVENT \$\{JSON\.stringify\(\{ event: '([a-z_]+)'", read(rel)))
+        self.assertEqual(logged, {"order_caller_refused", "order_intent_refused", "strategy_failed"})
+        for name in logged:
+            self.assertIn(f'\\"MM_EVENT\\" \\"{name}\\"', self.tf)
+
+    def test_tc_mon_003_standard_container_insights_and_short_retention(self):
+        self.assertIn("enhanced_container_insights = false", self.tf)
+        self.assertEqual(tf_default("log_retention_days"), "7")
+
+    def test_tc_mon_004_infra_workflows_pass_the_switches(self):
+        for wf in ("infra-apply.yml", "infra-destroy.yml"):
+            text = read(f".github/workflows/{wf}")
+            for var in ("TF_VAR_sandbox_ami_id", "TF_VAR_enable_monitoring", "TF_VAR_alarm_email"):
+                self.assertIn(var, text, wf)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -160,3 +160,25 @@ variable "sandbox_max_size" {
   type    = number
   default = 4
 }
+
+# Monitoring (monitoring.tf). Off by default: turning it on adds CloudWatch
+# charges, roughly USD 10 to 30 a month at the current cluster size (Container
+# Insights metrics, container log ingestion kept for log_retention_days, a few
+# alarms and one dashboard).
+variable "enable_monitoring" {
+  description = "Create CloudWatch Container Insights, log-based security alarms, an SNS alert topic and a dashboard."
+  type        = bool
+  default     = false
+}
+
+variable "alarm_email" {
+  description = "Email address subscribed to alerts. Empty = topic only (subscribe later in the console). AWS sends a confirmation email first."
+  type        = string
+  default     = ""
+}
+
+variable "log_retention_days" {
+  description = "Days to keep container logs in CloudWatch."
+  type        = number
+  default     = 7
+}
