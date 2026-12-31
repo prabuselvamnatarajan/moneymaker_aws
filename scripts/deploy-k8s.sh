@@ -245,6 +245,8 @@ stream-to-client:latest
 msb-strategy:latest
 msb-pts-strategy:latest
 liquidity-sweep-strategy:latest
+strategy-runner:latest
+strategy-gateway:latest
 "
 
 CUSTOM_IMAGES_E2E="
@@ -533,6 +535,16 @@ if [ ! -f "$OVERLAY_PATH/kustomization.yaml" ]; then
   log "ERROR: overlay not found: $OVERLAY_PATH"
   exit 1
 fi
+
+# User strategy runners live in their own namespace (see
+# k8s/strategy-runners/base/kustomization.yaml for why it is separate).
+RUNNERS_PATH="$ROOT/k8s/strategy-runners/overlays/$OVERLAY"
+[ -f "$RUNNERS_PATH/kustomization.yaml" ] || RUNNERS_PATH="$ROOT/k8s/strategy-runners/base"
+log "Applying strategy-runners namespace: $RUNNERS_PATH"
+kubectl apply -k "$RUNNERS_PATH"
+
+# Jobs are immutable; drop the finished Kafka ACL job so this deploy re-runs it.
+kubectl -n "$NAMESPACE" delete job kafka-acls --ignore-not-found >/dev/null 2>&1 || true
 
 log "Applying kustomize overlay: $OVERLAY"
 kubectl apply -k "$OVERLAY_PATH"

@@ -32,6 +32,7 @@ spec:
     metadata:
       labels:
         app: placeorder
+        moneymaker.io/secrets-redis: rw
         app.kubernetes.io/part-of: moneymaker
     spec:
       initContainers:
@@ -41,7 +42,7 @@ spec:
           args:
             - |
               set -e
-              for h in zookeeper:2181 kafka-broker-1:9092 kafka-broker-2:9092 kafka-broker-3:9092 mongo1:27017 mongo2:27017 mongo3:27017 redis:6379; do
+              for h in kafka-broker-1:9092 kafka-broker-2:9092 kafka-broker-3:9092 mongo1:27017 mongo2:27017 mongo3:27017 redis:6379; do
                 host="${h%%:*}"; port="${h##*:}"
                 echo "Waiting for $host:$port..."
                 until nc -z "$host" "$port"; do sleep 2; done
@@ -60,6 +61,13 @@ spec:
                 configMapKeyRef:
                   name: common-env
                   key: KAFKA_BROKERS
+            - name: KAFKA_SASL_USERNAME
+              value: mm-platform
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: KAFKA_PLATFORM_PASSWORD
             - name: KAFKA_NUM_PARTITIONS
               valueFrom:
                 configMapKeyRef:
@@ -74,6 +82,11 @@ spec:
                 secretKeyRef:
                   name: moneymaker-secrets
                   key: REDIS_URL
+            - name: SECRETS_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: SECRETS_REDIS_URL
             - name: MONGODB_URI
               valueFrom:
                 secretKeyRef:
@@ -98,6 +111,19 @@ spec:
                 secretKeyRef:
                   name: moneymaker-secrets
                   key: BACKTEST_SERVICE_TOKEN
+            # Callers allowed to place orders, as name:token pairs.
+            - name: PLACEORDER_STRATEGIES_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: PLACEORDER_STRATEGIES_TOKEN
+            - name: PLACEORDER_GATEWAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: PLACEORDER_GATEWAY_TOKEN
+            - name: PLACEORDER_CALLER_TOKENS
+              value: 'strategies:$(PLACEORDER_STRATEGIES_TOKEN),strategy-gateway:$(PLACEORDER_GATEWAY_TOKEN)'
           resources:
             requests:
               cpu: 100m

@@ -21,3 +21,8 @@ cluster_admin_arns = [
   # "arn:aws:iam::123456789012:role/moneymaker-github-actions",
   # "arn:aws:iam::123456789012:user/your-user",
 ]
+
+# Monitoring (monitoring.tf): off by default, about USD 10 to 30 a month when on.
+# enable_monitoring  = true
+# alarm_email        = "alerts@example.com"
+# log_retention_days = 7

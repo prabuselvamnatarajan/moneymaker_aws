@@ -24,7 +24,7 @@ import { resolveBalanceAfterLiveOrder } from './resolveBalanceAfterLiveOrder.js'
 import { isMissingRequiredOrderFields, isMissingClientOrderId, isUnsupportedOrderType } from './orderValidation.js';
 import { createOrderFlow, closingBalanceOf } from './orderFlow.js';
 import { createLiveOrderGate } from './liveOrderGate.js';
-import { getRedisClient, closeRedisClient } from './redisClient.js';
+import { getRedisClient, closeRedisClient, getSecretsRedisClient, closeSecretsRedisClient } from './redisClient.js';
 import { createBrokerRegistry } from './brokers/registry.js';
 import { createUpstoxAdapter } from './brokers/upstox.js';
 import { createZerodhaAdapter } from './brokers/zerodha.js';
@@ -38,9 +38,11 @@ import { createJournal } from './journal.js';
 import { createOrderTracker } from './orderTracker.js';
 import { createReconciler } from './reconciler.js';
 import { startMaintenance } from './maintenance.js';
+import { createCallerAuth } from './callerAuth.js';
+import { createDeploymentIdentity } from './deploymentIdentity.js';
 
 const timeouts = { orderTimeoutMs: BROKER_ORDER_TIMEOUT_MS, readTimeoutMs: BROKER_READ_TIMEOUT_MS };
-const sessions = createSessionStore(getRedisClient);
+const sessions = createSessionStore(getSecretsRedisClient);
 const lookupInstrument = createInstrumentLookup(getRedisClient);
 
 /** Every broker the gateway can route LIVE orders to, by the account broker's external_broker_id. */
@@ -54,6 +56,8 @@ const liveOrderGate = createLiveOrderGate(getRedisClient);
 const reservations = createReservations(getRedisClient);
 const entryFreeze = createEntryFreeze(getRedisClient);
 const journal = createJournal();
+const authenticateCaller = createCallerAuth();
+const resolveDeploymentIdentity = createDeploymentIdentity(getRedisClient);
 
 /** After a fill is booked: store the broker's available cash, or the ledger's if the broker reads 0. */
 async function refreshBalance(rec, adapter, session, ledgerResponse) {
@@ -95,11 +99,24 @@ const { handleLiveBrokerOrder, handleInternalOrder } = createOrderFlow({
 export const RETRY_SAFE_HEADER = 'X-Order-Retry-Safe';
 
 app.post('/', async (req, res) => {
+    // Only known services may call; nothing about the order is read first.
+    const auth = authenticateCaller(req.headers);
+    if (!auth.ok) {
+        // One line for CloudWatch metric filters (terraform/prod/monitoring.tf).
+        console.warn(`MM_EVENT ${JSON.stringify({ event: 'order_caller_refused', status: auth.status })}`);
+        res.set(RETRY_SAFE_HEADER, 'false');
+        return res.status(auth.status).send(auth.message);
+    }
+
     const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.set(RETRY_SAFE_HEADER, 'false');
+        return res.status(400).send('Bad Request: the order must be a JSON object');
+    }
     // Broker execution details are set by this service after the broker
     // accepts, never taken from the caller.
     delete body.broker_execution;
-    const strategy_details = body.strategy_details || {};
+    let strategy_details = body.strategy_details || {};
 
     if (isMissingRequiredOrderFields(body)) {
         return res.status(400).send('Bad Request: Missing required order fields (instrument_token, price, quantity, transaction_type, strategy_details with user_id)');
@@ -119,7 +136,11 @@ app.post('/', async (req, res) => {
     }
 
     try {
-        console.log('Request Body:', body);
+        // Account, user and mode come from the running deployment, not the caller.
+        strategy_details = await resolveDeploymentIdentity(strategy_details, { caller: auth.caller, instrumentToken: body.instrument_token });
+        body.strategy_details = strategy_details;
+
+        console.log(`Order from ${auth.caller}:`, body);
 
         // Throws 400/409 for an unknown mode or a LIVE order on an account that
         // cannot reach a supported broker. PAPER/BACKTEST never reach the broker.
@@ -149,7 +170,7 @@ if (process.env.NODE_ENV !== 'test') {
     const shutdown = () => {
         maintenance.stop();
         server.close(() => {
-            Promise.allSettled([disconnectProducer(), closeRedisClient()]).finally(() => process.exit(0));
+            Promise.allSettled([disconnectProducer(), closeRedisClient(), closeSecretsRedisClient()]).finally(() => process.exit(0));
         });
     };
     process.on('SIGTERM', shutdown);

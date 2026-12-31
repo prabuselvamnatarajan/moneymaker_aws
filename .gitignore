@@ -5,6 +5,7 @@ node_modules/
 # Ignore exportedData in BackTest directory
 BackTest/exportedData
 BackTest/BackTestApp/shared
+BackTest/BackTestApp/strategy-sdk
 BackTest/shared
 
 # Build artifacts
@@ -99,3 +100,4 @@ override.tf.json
 # Keep the prod ACM ARN placeholder tracked (matches *.env.* rule above)
 !k8s/overlays/prod/certificate-arn.env
 
+StrategyRuntime/runner/strategy-sdk

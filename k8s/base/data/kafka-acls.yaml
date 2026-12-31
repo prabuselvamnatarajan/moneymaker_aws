@@ -1,0 +1,113 @@
+# Kafka permissions. Every client logs in with SASL/SCRAM as one of three
+# principals; anything not granted here is refused
+# (allow.everyone.if.no.acl.found=false):
+#   mm-platform  trusted core services: all topics and groups, topic creation
+#   mm-strategy  built-in strategy services: read their own input topics only
+#   mm-gateway   strategy-gateway: read the Studio strategy topics only
+# Runner pods have no Kafka access at all (no route, no credentials).
+# It also creates the topics that read-only principals consume: they may
+# not create topics themselves, so on a fresh cluster their first subscribe
+# would otherwise fail with TOPIC_AUTHORIZATION_FAILED.
+# The Job is safe to re-run; deploy-k8s.sh deletes the old one first.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-acls
+  namespace: moneymaker
+  labels:
+    app.kubernetes.io/part-of: moneymaker
+data:
+  kafka-acls.sh: |
+    #!/bin/bash
+    # Grants each Kafka principal only what its services need. Idempotent.
+    set -euo pipefail
+    B="${KAFKA_BOOTSTRAP:-kafka-broker-1:9092,kafka-broker-2:9092,kafka-broker-3:9092}"
+    CFG=/tmp/admin.properties
+    cat > "$CFG" <<CONF
+    security.protocol=SASL_PLAINTEXT
+    sasl.mechanism=SCRAM-SHA-512
+    sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="${KAFKA_ADMIN_USER}" password="${KAFKA_ADMIN_PASSWORD}";
+    CONF
+    # Topics consumed by mm-strategy and mm-gateway, which have no Create
+    # right. Partitions and replication come from the broker defaults, the
+    # same as an auto-created topic.
+    CONSUMED_TOPICS="user_strategy_live_data user_strategy_backtest_data"
+    for t in msb liquidity_sweep msb_pts; do
+      for m in live backtest; do CONSUMED_TOPICS="$CONSUMED_TOPICS ${t}_${m}_data"; done
+    done
+    for t in $CONSUMED_TOPICS; do
+      /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server "$B" --command-config "$CFG" --create --if-not-exists --topic "$t" >/dev/null
+    done
+    echo "Kafka topics ready"
+
+    acl() { /opt/bitnami/kafka/bin/kafka-acls.sh --bootstrap-server "$B" --command-config "$CFG" --add --force "$@" >/dev/null; }
+
+    # mm-platform: market data ingest, splitter, timeframes, chooser, storers,
+    # trackers, BackTestApp, backtest client and placeorder. Trusted core.
+    acl --allow-principal User:mm-platform --operation All --topic '*'
+    acl --allow-principal User:mm-platform --operation All --group '*'
+    acl --allow-principal User:mm-platform --operation Create --operation Describe --operation DescribeConfigs --cluster
+
+    # mm-strategy: the built-in strategy services read their own input topics only.
+    for t in msb liquidity_sweep msb_pts; do
+      for m in live backtest; do
+        acl --allow-principal User:mm-strategy --operation Read --operation Describe --topic "${t}_${m}_data"
+      done
+    done
+    acl --allow-principal User:mm-strategy --operation Read --operation Describe --resource-pattern-type prefixed --group msb_
+    acl --allow-principal User:mm-strategy --operation Read --operation Describe --resource-pattern-type prefixed --group liquidity_sweep_
+    acl --allow-principal User:mm-strategy --operation Read --operation Describe --resource-pattern-type prefixed --group backtest_
+
+    # mm-gateway: reads the Studio strategy topics only.
+    for t in user_strategy_live_data user_strategy_backtest_data; do
+      acl --allow-principal User:mm-gateway --operation Read --operation Describe --topic "$t"
+    done
+    acl --allow-principal User:mm-gateway --operation Read --operation Describe --group strategy_gateway_group
+    echo "Kafka ACLs applied"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-acls
+  namespace: moneymaker
+  labels:
+    app: kafka-acls
+    app.kubernetes.io/part-of: moneymaker
+spec:
+  backoffLimit: 30
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: kafka-acls
+        app.kubernetes.io/part-of: moneymaker
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: acls
+          image: bitnamilegacy/kafka:3.4.1
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "/scripts/kafka-acls.sh"]
+          env:
+            - name: KAFKA_ADMIN_USER
+              value: mm-broker
+            - name: KAFKA_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: KAFKA_BROKER_PASSWORD
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: scripts
+          configMap:
+            name: kafka-acls

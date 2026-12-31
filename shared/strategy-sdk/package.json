@@ -1,0 +1,13 @@
+{
+  "name": "@moneymaker/strategy-sdk",
+  "version": "1.0.0",
+  "description": "The only module a user-authored strategy may import. Types for the editor and compiler, pure runtime helpers for the sandbox.",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "private": true,
+  "scripts": {
+    "test": "node --test __tests__/*.test.js"
+  },
+  "license": "UNLICENSED"
+}

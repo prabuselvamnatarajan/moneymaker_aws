@@ -1,0 +1,19 @@
+{
+  "name": "strategy-runner",
+  "version": "1.0.0",
+  "description": "Runs one deployment's user strategy in a V8 isolate. No credentials, no network: the Strategy Gateway is its only caller.",
+  "type": "module",
+  "main": "src/server.js",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test __tests__/sandbox.test.js __tests__/escape.test.js __tests__/server.test.js"
+  },
+  "dependencies": {
+    "isolated-vm": "7.0.3"
+  },
+  "license": "UNLICENSED"
+}

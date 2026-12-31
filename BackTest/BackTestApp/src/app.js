@@ -1,3 +1,4 @@
+import gatewayInternalRoutes from "./routes/gatewayInternalRoute.js";
 import express from "express";
 import bodyParser from "body-parser";
 import mongoose from "mongoose";
@@ -106,6 +107,7 @@ app.use("/external-brokers", externalBrokerRoutes);
 app.use("/broker-orders", brokerOrderRoutes);
 app.use("/volumes", volumeRoutes);
 app.use("/docker", dockerRoutes);
+app.use("/internal/strategy-gateway", gatewayInternalRoutes);
 
 // --- Mount routes at /api prefix ---
 app.use("/api/auth", authRoutes);
@@ -131,6 +133,7 @@ app.use((err, req, res, next) => {
   const statusCode = err.statusCode || 500;
   res.status(statusCode).json({
     message: err.message || "Internal Server Error",
+    ...(err.details && { details: err.details }),
     ...(process.env.NODE_ENV !== "production" && { stack: err.stack }),
   });
 });

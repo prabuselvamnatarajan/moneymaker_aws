@@ -1,0 +1,35 @@
+# Caps for the whole namespace, so runaway runner creation cannot starve the
+# platform. Per-pod limits come from the admin limits (memory_mb) plus
+# headroom for Node itself; the LimitRange is the ceiling.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: strategy-runners
+  namespace: strategy-runners
+spec:
+  hard:
+    pods: "200"
+    requests.cpu: "20"
+    requests.memory: 40Gi
+    limits.memory: 80Gi
+    secrets: "250"
+    services: "0"
+    persistentvolumeclaims: "0"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: strategy-runners
+  namespace: strategy-runners
+spec:
+  limits:
+    - type: Container
+      max:
+        cpu: "1"
+        memory: 1Gi
+      default:
+        cpu: 250m
+        memory: 192Mi
+      defaultRequest:
+        cpu: 50m
+        memory: 128Mi

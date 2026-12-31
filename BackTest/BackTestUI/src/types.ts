@@ -42,6 +42,10 @@ export interface Strategy {
   noOfLots?: number;
   timeframe?: string;
   symbolControl?: SymbolControlConfig;
+  /** Set for Strategy Studio deployments: the pinned published version. */
+  strategyVersionId?: string;
+  /** FAILED and other raw statuses the three-state `status` cannot show. */
+  rawStatus?: string;
 }
 
 export interface SymbolData {
@@ -227,7 +231,10 @@ export type ViewScreen =
   | 'strategy-templates'
   | 'deployment-analysis'
   | 'volumes'
-  | 'container-logs';
+  | 'container-logs'
+  | 'my-strategies'
+  | 'strategy-studio'
+  | 'explore-strategies';
 
 export interface DeploymentAnalysis {
   deployment_id: string;

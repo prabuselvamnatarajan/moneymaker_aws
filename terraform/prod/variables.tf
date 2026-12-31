@@ -112,6 +112,8 @@ variable "ecr_repositories" {
     "msb-strategy",
     "msb-pts-strategy",
     "liquidity-sweep-strategy",
+    "strategy-runner",
+    "strategy-gateway",
   ]
 }
 
@@ -126,4 +128,57 @@ check "node_az_in_vpc" {
     condition     = contains(var.availability_zones, var.node_availability_zone)
     error_message = "node_availability_zone must be one of availability_zones."
   }
+}
+
+# ── Strategy sandbox nodes (user-written strategies) ─────────────────────────
+# Runner pods for user strategies run with runtimeClassName isolated-sandbox
+# (AWS Nitro Sandboxes: one Firecracker microVM per pod). On standard EKS
+# this needs a custom AMI built as described in
+# https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-ami-create-update.html
+# (Amazon Linux 2023 EKS AMI, kernel 6.18.51+, Nitro Sandbox shim and CRI
+# proxy, Firecracker 1.18+, containerd 2 with the isolated-sandbox handler).
+# Leave sandbox_ami_id empty to create no sandbox nodes; the gateway then
+# refuses to start user strategies in prod (RUNNER_REQUIRE_SANDBOX).
+variable "sandbox_ami_id" {
+  description = "Custom Nitro Sandbox AMI for strategy runner nodes. Empty = no sandbox node group."
+  type        = string
+  default     = ""
+}
+
+variable "sandbox_instance_types" {
+  description = "Instance types for sandbox nodes. Must support Nitro Enclaves and match the AMI architecture (x86_64 here, like the runner image)."
+  type        = list(string)
+  default     = ["m7i.large", "m6i.large"]
+}
+
+variable "sandbox_min_size" {
+  type    = number
+  default = 1
+}
+
+variable "sandbox_max_size" {
+  type    = number
+  default = 4
+}
+
+# Monitoring (monitoring.tf). Off by default: turning it on adds CloudWatch
+# charges, roughly USD 10 to 30 a month at the current cluster size (Container
+# Insights metrics, container log ingestion kept for log_retention_days, a few
+# alarms and one dashboard).
+variable "enable_monitoring" {
+  description = "Create CloudWatch Container Insights, log-based security alarms, an SNS alert topic and a dashboard."
+  type        = bool
+  default     = false
+}
+
+variable "alarm_email" {
+  description = "Email address subscribed to alerts. Empty = topic only (subscribe later in the console). AWS sends a confirmation email first."
+  type        = string
+  default     = ""
+}
+
+variable "log_retention_days" {
+  description = "Days to keep container logs in CloudWatch."
+  type        = number
+  default     = 7
 }

@@ -1,0 +1,29 @@
+# The gateway (service account moneymaker/strategy-gateway) may manage pods
+# and their token secrets in this namespace only. Nothing else in the
+# cluster can be reached with this role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: strategy-runner-manager
+  namespace: strategy-runners
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "get", "delete", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: strategy-gateway-manages-runners
+  namespace: strategy-runners
+subjects:
+  - kind: ServiceAccount
+    name: strategy-gateway
+    namespace: moneymaker
+roleRef:
+  kind: Role
+  name: strategy-runner-manager
+  apiGroup: rbac.authorization.k8s.io

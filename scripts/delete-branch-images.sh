@@ -117,6 +117,8 @@ stream-to-client:latest
 msb-strategy:latest
 msb-pts-strategy:latest
 liquidity-sweep-strategy:latest
+strategy-runner:latest
+strategy-gateway:latest
 "
 
 if [ "$DRY_RUN" -eq 1 ]; then

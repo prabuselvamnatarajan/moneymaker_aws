@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { authenticator } from "otplib";
 import Broker from "../models/broker.js";
-import { getSharedRedisClient } from "../utils/sharedRedis.js";
+import { getSecretsRedisClient, getSharedRedisClient } from "../utils/sharedRedis.js";
 import { readCredential } from "./brokerSetup.js";
 
 /**
@@ -63,8 +63,7 @@ function cred(broker, key) {
   return readCredential(broker, key);
 }
 
-export async function readyRedis() {
-  const client = getSharedRedisClient();
+async function waitReady(client) {
   if (!client) throw httpError(503, "Redis is not configured (REDIS_URL)");
   for (let i = 0; i < 40 && !client.isReady; i++) {
     await new Promise((r) => setTimeout(r, 50));
@@ -73,16 +72,27 @@ export async function readyRedis() {
   return client;
 }
 
+/** The main Redis: login state, locks and broker_updates notifications. */
+export async function readyRedis() {
+  return waitReady(getSharedRedisClient());
+}
+
+/** The secrets Redis: broker sessions (access tokens). */
+export async function readySecretsRedis() {
+  return waitReady(getSecretsRedisClient());
+}
+
 /** Store the session where the order gateway reads it, and on the broker document. */
 export async function saveBrokerSession(broker, session, { redis, now = Date.now() } = {}) {
-  const client = redis || (await readyRedis());
+  const client = redis || (await readySecretsRedis());
+  const pub = redis || (await readyRedis());
   const expiresAt = nextSessionExpiry(now);
   const value = { access_token: session.access_token, api_key: session.api_key || "", expires_at: expiresAt.toISOString() };
   const ttl = Math.max(60, Math.floor((expiresAt.getTime() - now) / 1000));
   await client.set(sessionKey(broker.external_broker_id, broker.user_id), JSON.stringify(value), { EX: ttl });
   broker.access_token = session.access_token;
   await broker.save();
-  await client.publish("broker_updates", JSON.stringify({ event: "broker_updated", userId: broker.user_id || "", brokerId: broker.external_broker_id }));
+  await pub.publish("broker_updates", JSON.stringify({ event: "broker_updated", userId: broker.user_id || "", brokerId: broker.external_broker_id }));
   return value;
 }
 
@@ -127,7 +137,7 @@ export async function completeKiteLogin({ request_token: requestToken, state, st
   if (!res.ok || !accessToken) {
     throw httpError(502, `Kite session exchange failed: ${(data && data.message) || `HTTP ${res.status}`}`);
   }
-  await saveBrokerSession(broker, { access_token: accessToken, api_key: apiKey }, { redis: client, now });
+  await saveBrokerSession(broker, { access_token: accessToken, api_key: apiKey }, { redis, now });
   return { broker_id: String(broker._id), user_id: String(userId) };
 }
 
@@ -173,7 +183,7 @@ export async function connectGroww(brokerId, userId, { totp } = {}, { model = Br
  * is missing or expires within the next hour. One pod per day does it (lock).
  */
 export async function refreshGrowwSessions({ model = Broker, redis, fetchImpl = fetch, now = Date.now(), logger = console } = {}) {
-  const client = redis || (await readyRedis());
+  const client = redis || (await readySecretsRedis());
   const brokers = await model.find({ external_broker_id: "groww", "credentials.totp_secret": { $exists: true, $ne: "" } });
   let refreshed = 0;
   for (const broker of brokers) {
@@ -185,7 +195,7 @@ export async function refreshGrowwSessions({ model = Broker, redis, fetchImpl = 
       const lockKey = `broker_login_lock:groww:${broker._id}`;
       if ((await client.set(lockKey, "1", { NX: true, EX: 300 })) !== "OK") continue;
       const token = await requestGrowwToken(broker, { fetchImpl, now });
-      await saveBrokerSession(broker, { access_token: token }, { redis: client, now });
+      await saveBrokerSession(broker, { access_token: token }, { redis, now });
       refreshed++;
     } catch (err) {
       logger.error(`[Broker Login] Groww session refresh failed for broker ${broker._id}:`, err.message || err);

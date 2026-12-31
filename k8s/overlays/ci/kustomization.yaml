@@ -227,6 +227,13 @@ patches:
       - op: replace
         path: /spec/replicas
         value: 0
+  - target:
+      kind: Deployment
+      name: strategy-gateway
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 0
   # Scale down Kafka and Zookeeper StatefulSets in CI (E2E only tests BackTestApp and BackTestUI)
   - target:
       kind: StatefulSet

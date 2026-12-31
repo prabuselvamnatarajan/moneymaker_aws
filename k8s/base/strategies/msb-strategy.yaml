@@ -32,6 +32,7 @@ spec:
     metadata:
       labels:
         app: msb-strategy
+        moneymaker.io/order-caller: "true"
         app.kubernetes.io/part-of: moneymaker
     spec:
       initContainers:
@@ -41,7 +42,7 @@ spec:
           args:
             - |
               set -e
-              for h in zookeeper:2181 kafka-broker-1:9092 kafka-broker-2:9092 kafka-broker-3:9092 redis:6379; do
+              for h in kafka-broker-1:9092 kafka-broker-2:9092 kafka-broker-3:9092 redis:6379; do
                 host="${h%%:*}"; port="${h##*:}"
                 echo "Waiting for $host:$port..."
                 until nc -z "$host" "$port"; do sleep 2; done
@@ -69,6 +70,13 @@ spec:
                 configMapKeyRef:
                   name: common-env
                   key: KAFKA_BROKERS
+            - name: KAFKA_SASL_USERNAME
+              value: mm-strategy
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: KAFKA_STRATEGY_PASSWORD
             - name: KAFKA_NUM_PARTITIONS
               valueFrom:
                 configMapKeyRef:
@@ -88,6 +96,14 @@ spec:
                 configMapKeyRef:
                   name: common-env
                   key: PLACEORDER_API
+            # placeorder only accepts known callers (MicroServices/Orders/placeOrders/callerAuth.js).
+            - name: PLACEORDER_CALLER_NAME
+              value: 'strategies'
+            - name: PLACEORDER_CALLER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: moneymaker-secrets
+                  key: PLACEORDER_STRATEGIES_TOKEN
           resources:
             requests:
               cpu: 100m

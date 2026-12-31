@@ -2,11 +2,11 @@ import mongoose from "mongoose";
 import Broker from "../models/broker.js";
 import { createBroker, getAllBrokers, updateBroker, deleteBroker } from "../services/broker.js";
 import { maskBroker, getSetupInfo, getSessionStatus, listBrokerStatus, testBrokerConnection } from "../services/brokerSetup.js";
-import { getSharedRedisClient } from "../utils/sharedRedis.js";
+import { getSecretsRedisClient } from "../utils/sharedRedis.js";
 
 /** The shared Redis client when it is connected; null otherwise (status becomes "unknown"). */
 function readyRedisOrNull() {
-  const client = getSharedRedisClient();
+  const client = getSecretsRedisClient();
   return client && client.isReady ? client : null;
 }
 
@@ -156,8 +156,8 @@ export const brokerTestController = async (req, res, next) => {
     }
     let redis = null;
     if (broker.external_broker_id !== "upstox") {
-      const { readyRedis } = await import("../services/brokerLogin.js");
-      redis = await readyRedis();
+      const { readySecretsRedis } = await import("../services/brokerLogin.js");
+      redis = await readySecretsRedis();
     }
     const result = await testBrokerConnection(broker, { redis });
     res.status(200).json({ data: result });

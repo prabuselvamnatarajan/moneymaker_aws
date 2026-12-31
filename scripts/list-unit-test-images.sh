@@ -40,6 +40,8 @@ pairs = [
     ("msb-strategy", "kafka/services/Strategies/MSB/package.json"),
     ("msb-pts-strategy", "kafka/services/Strategies/msb_pts/package.json"),
     ("liquidity-sweep-strategy", "kafka/services/Strategies/liquidity_sweep/package.json"),
+    ("strategy-runner", "StrategyRuntime/runner/package.json"),
+    ("strategy-gateway", "StrategyRuntime/gateway/package.json"),
 ]
 
 built = set(re.findall(r"^  add_job\s+\S+\s+\S+\s+([a-z0-9-]+):latest\b", (root / "scripts/build-images.sh").read_text(encoding="utf-8"), re.M))

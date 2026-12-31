@@ -302,6 +302,8 @@ async function get_WS_URL({ access_token, symbol = [] }) {
 
 const connectWebSocket = async ({ ws, symbol = [] }) => {
   const kafka = new Kafka({
+    // SASL/SCRAM login in k8s (KAFKA_SASL_*); none for local runs.
+    ...(process.env.KAFKA_SASL_USERNAME ? { sasl: { mechanism: 'scram-sha-512', username: process.env.KAFKA_SASL_USERNAME, password: process.env.KAFKA_SASL_PASSWORD || '' } } : {}),
     clientId: 'stock-app',
     brokers: KAFKA_BROKERS,
     retry: {

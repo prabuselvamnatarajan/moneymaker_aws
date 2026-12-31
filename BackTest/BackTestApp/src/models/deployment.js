@@ -44,8 +44,34 @@ const deploymentSchema = new mongoose.Schema({
   },
   current_status: {
     type: String,
-    enum: ["SCHEDULED", "RUNNING", "PAUSED", "STOPPED", "COMPLETED"],
+    // FAILED: the platform stopped it (sdk strategies: runner crash, time or
+    // memory limit, repeated errors). failure_reason says why.
+    enum: ["SCHEDULED", "RUNNING", "PAUSED", "STOPPED", "COMPLETED", "FAILED"],
     required: true,
+  },
+  failure_reason: { type: String, default: null },
+  failure_message: { type: String, default: null },
+  failed_at: { type: Date, default: null },
+  // sdk strategies only: the published version this deployment runs (never
+  // changes after creation), the symbols it watches and which it may trade,
+  // and the chosen param values.
+  strategy_version_id: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "StrategyVersion",
+    default: null,
+  },
+  symbols: {
+    type: [new mongoose.Schema({
+      symbol: { type: String, required: true },
+      instrument_token: { type: String, required: true },
+      user_symbol_id: { type: mongoose.Schema.Types.ObjectId, ref: "UserSymbol", required: true },
+      tradable: { type: Boolean, default: false },
+    }, { _id: false })],
+    default: undefined,
+  },
+  strategy_params: {
+    type: mongoose.Schema.Types.Mixed,
+    default: undefined,
   },
   strategy_mode: {
     type: String,

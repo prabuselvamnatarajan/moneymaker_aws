@@ -1,3 +1,5 @@
+import { normaliseVisibility } from "../utils/strategyAccess.js";
+import { getLimits, updateLimits } from "../services/platformSettings.js";
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import User from "../models/user.js";
@@ -185,7 +187,10 @@ export const getUserStrategies = async (req, res, next) => {
 
 export const createUserStrategy = async (req, res, next) => {
   try {
-    const newStrategy = new Strategy({ ...req.body, user_id: req.params.userId });
+    const body = { ...req.body, ...normaliseVisibility(req.body) };
+    delete body.runtime_key;
+    delete body.deleted_at;
+    const newStrategy = new Strategy({ ...body, user_id: req.params.userId });
     await newStrategy.save();
     res.status(201).json({ message: "User strategy created successfully", data: newStrategy });
   } catch (error) {
@@ -249,6 +254,27 @@ export const getUserLedger = async (req, res, next) => {
       pagination: { total, page, limit, pages: Math.ceil(total / limit) }
     });
   } catch (error) {
+    next(error);
+  }
+};
+
+export const getPlatformLimits = async (req, res, next) => {
+  try {
+    res.status(200).json({ message: "Limits retrieved successfully", data: await getLimits() });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updatePlatformLimits = async (req, res, next) => {
+  try {
+    const adminId = req.auth?.userId || req.user?._id;
+    const data = await updateLimits(adminId, req.body?.limits ?? req.body);
+    res.status(200).json({ message: "Limits updated successfully", data });
+  } catch (error) {
+    if (error.statusCode === 400) {
+      return res.status(400).json({ message: error.message });
+    }
     next(error);
   }
 };

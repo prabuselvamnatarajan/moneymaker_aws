@@ -387,6 +387,8 @@ export class Strategy {
         const topic = this.resolveSubscribeTopic();
 
         const kafka = new Kafka({
+            // SASL/SCRAM login in k8s (KAFKA_SASL_*); none for local runs.
+            ...(process.env.KAFKA_SASL_USERNAME ? { sasl: { mechanism: 'scram-sha-512', username: process.env.KAFKA_SASL_USERNAME, password: process.env.KAFKA_SASL_PASSWORD || '' } } : {}),
             clientId: `${this.strategyName}-app`,
             brokers: KAFKA_BROKERS,
             retry: {

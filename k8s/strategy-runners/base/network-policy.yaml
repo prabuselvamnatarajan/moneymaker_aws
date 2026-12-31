@@ -1,0 +1,34 @@
+# Runner pods talk to nobody but the Strategy Gateway, and the gateway alone
+# can reach them. No egress at all: no DNS, no internet, no other pods, no
+# instance metadata. Enforced by the VPC CNI network policy agent
+# (terraform/prod/eks.tf enableNetworkPolicy).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: strategy-runners
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runner-ingress-from-gateway
+  namespace: strategy-runners
+spec:
+  podSelector:
+    matchLabels:
+      app: strategy-runner
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: moneymaker
+          podSelector:
+            matchLabels:
+              app: strategy-gateway
+      ports:
+        - protocol: TCP
+          port: 8080

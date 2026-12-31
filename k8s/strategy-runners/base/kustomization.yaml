@@ -1,0 +1,12 @@
+# Namespace for user strategy runner pods. Kept out of k8s/base because that
+# kustomization rewrites every namespace to "moneymaker". Applied by
+# scripts/deploy-k8s.sh before the main overlay. Runner pods themselves are
+# created and deleted by the Strategy Gateway (moneymaker/strategy-gateway).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - network-policy.yaml
+  - rbac.yaml
+  - quota.yaml

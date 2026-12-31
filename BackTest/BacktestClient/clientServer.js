@@ -20,6 +20,8 @@ if (!KAFKA_BROKERS) {
 }
 
 const kafka = new Kafka({
+    // SASL/SCRAM login in k8s (KAFKA_SASL_*); none for local runs.
+    ...(process.env.KAFKA_SASL_USERNAME ? { sasl: { mechanism: 'scram-sha-512', username: process.env.KAFKA_SASL_USERNAME, password: process.env.KAFKA_SASL_PASSWORD || '' } } : {}),
     clientId: 'backtest-client',
     brokers: KAFKA_BROKERS,
     retry: {

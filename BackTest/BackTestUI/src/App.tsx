@@ -29,6 +29,10 @@ import DeploymentAnalysisView from './components/DeploymentAnalysisView';
 import LiveCandlestickView from './components/LiveCandlestickView';
 import VolumesView from './components/VolumesView';
 import ContainerLogsView from './components/ContainerLogsView';
+import MyStrategiesView from './components/studio/MyStrategiesView';
+import ExploreView from './components/studio/ExploreView';
+// The Studio carries the Monaco editor, so it loads only when opened.
+const StrategyStudioView = React.lazy(() => import('./components/studio/StrategyStudioView'));
 import { api } from './api';
 import { mapAccount, mapSymbol, mapTrade, mapDeployment, mapLedger } from './adapters';
 import { applyLiveQuote, tokensMatch, pruneLiveQuotes, LiveQuote } from './utils/instrumentToken';
@@ -68,6 +72,7 @@ export default function App() {
   // Taken once here (the Brokers page can mount more than once while data loads).
   const [brokerLoginResult] = useState(() => takeBrokerLoginResult());
   const [activeScreen, setActiveScreen] = useState<ViewScreen>(brokerLoginResult ? 'brokers-list' : 'dashboard');
+  const [studioStrategyId, setStudioStrategyId] = useState<string | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -928,6 +933,31 @@ export default function App() {
 
         return <VolumesView />;
       }
+      case 'my-strategies':
+        return (
+          <MyStrategiesView
+            accounts={accounts}
+            symbols={symbols}
+            onOpenStudio={(id) => { setStudioStrategyId(id); setActiveScreen('strategy-studio'); }}
+            onOpenExplore={() => setActiveScreen('explore-strategies')}
+            onDeployed={() => { loadData(); setActiveScreen('strategies-list'); }}
+          />
+        );
+      case 'strategy-studio':
+        if (!studioStrategyId) return <div className="p-8 text-slate-400">Choose a strategy in My strategies.</div>;
+        return (
+          <React.Suspense fallback={<div className="p-6 text-xs text-slate-400">Opening Strategy Studio…</div>}>
+            <StrategyStudioView
+              strategyId={studioStrategyId}
+              accounts={accounts}
+              symbols={symbols}
+              onBack={() => setActiveScreen('my-strategies')}
+              onDeployed={() => { loadData(); setActiveScreen('strategies-list'); }}
+            />
+          </React.Suspense>
+        );
+      case 'explore-strategies':
+        return <ExploreView accounts={accounts} symbols={symbols} onDeployed={() => { loadData(); setActiveScreen('strategies-list'); }} />;
       case 'container-logs': {
         const isAdminUser = currentUser?.roles?.some((role: any) => 
           (typeof role === 'string' && role === 'admin') || 

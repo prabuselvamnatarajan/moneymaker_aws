@@ -8,6 +8,8 @@ import Position from "../models/position.js";
 import Account from "../models/account.js";
 import UserSymbol from "../models/userSymbol.js";
 import Strategy from "../models/strategy.js";
+import { canDeploy as canDeployStrategy } from "../utils/strategyAccess.js";
+import { prepareSdkDeployment } from "./sdkDeployment.js";
 import Broker from "../models/broker.js";
 import { parseQueryParams } from "../utils/queryHelper.js";
 import { pickAllowedFields } from "../utils/updateHelper.js";
@@ -525,23 +527,41 @@ const prepareSymbolControlOnCreate = async (userId, deploymentData) => {
   };
 };
 
+/**
+ * The symbols a backtest replays: every watched symbol of a Studio (SDK)
+ * deployment, otherwise the deployment's one symbol. The gateway waits for
+ * a done signal from each, so each needs its own replay.
+ */
+export const backtestSymbolsOf = (deployment) => {
+  const list = Array.isArray(deployment?.symbols) && deployment.symbols.length
+    ? deployment.symbols.map((s) => s.symbol)
+    : [deployment?.symbol];
+  return [...new Set(list.filter(Boolean).map((s) => String(s)))];
+};
+
+export const backtestTriggerUrls = (deployment, runId) => {
+  const date = deployment.backtest_date || new Date().toISOString().slice(0, 10);
+  const timeMs = (deployment.backtest_speed !== undefined && deployment.backtest_speed !== null) ? deployment.backtest_speed : 0;
+  const base = process.env.BACKTEST_CLIENT_URL || "http://backtest-client";
+  return backtestSymbolsOf(deployment).map((symbolName) =>
+    `${base}/?symbolName=${encodeURIComponent(symbolName)}&date=${encodeURIComponent(date)}&time_ms=${timeMs}&deployment_id=${encodeURIComponent(deployment._id.toString())}&run_id=${runId}`);
+};
+
 const triggerBacktestIfNeeded = async (deployment) => {
   if (deployment.strategy_mode === "BACKTEST" && deployment.current_status === "RUNNING") {
-    const symbolName = deployment.symbol;
-    const date = deployment.backtest_date || new Date().toISOString().slice(0, 10);
-    const timeMs = (deployment.backtest_speed !== undefined && deployment.backtest_speed !== null) ? deployment.backtest_speed : 0;
-    
     const runId = Date.now().toString();
     deployment.backtest_run_id = runId;
     await deployment.save();
     await syncAllDeploymentsToRedis();
-    
-    const triggerUrl = `${process.env.BACKTEST_CLIENT_URL || "http://backtest-client"}/?symbolName=${encodeURIComponent(symbolName)}&date=${encodeURIComponent(date)}&time_ms=${timeMs}&deployment_id=${encodeURIComponent(deployment._id.toString())}&run_id=${runId}`;
-    console.log(`[Backtest] Triggering backtest client with run_id ${runId}: ${triggerUrl}`);
-    fetch(triggerUrl)
-      .then(res => res.text())
-      .then(body => console.log(`[Backtest] Trigger response: ${body}`))
-      .catch(err => console.error(`[Backtest] Error triggering backtest: ${err.message}`));
+
+    // One replay per symbol, all with the same run_id.
+    for (const triggerUrl of backtestTriggerUrls(deployment, runId)) {
+      console.log(`[Backtest] Triggering backtest client with run_id ${runId}: ${triggerUrl}`);
+      fetch(triggerUrl)
+        .then(res => res.text())
+        .then(body => console.log(`[Backtest] Trigger response: ${body}`))
+        .catch(err => console.error(`[Backtest] Error triggering backtest: ${err.message}`));
+    }
   }
 };
 
@@ -550,7 +570,11 @@ async function clearStrategyHoldingsKeys(deployment) {
   if (!redisUrl || !deployment?._id) return;
   const deploymentId = deployment._id.toString();
   const altDeploymentId = deployment.deployment_id ? String(deployment.deployment_id) : null;
-  const symbol = String(deployment.symbol || "").toUpperCase();
+  const symbols = new Set();
+  for (const sym of backtestSymbolsOf(deployment)) {
+    symbols.add(sym);
+    symbols.add(sym.toUpperCase());
+  }
   let client;
   try {
     client = createClient({ url: redisUrl });
@@ -560,10 +584,10 @@ async function clearStrategyHoldingsKeys(deployment) {
     if (altDeploymentId && altDeploymentId !== deploymentId) ids.push(altDeploymentId);
     const keys = [];
     for (const id of ids) {
-      keys.push(`bought_quantity:${id}:${symbol}`);
-      keys.push(`bought_quantity:${id}:${deployment.symbol}`);
-      keys.push(`short_quantity:${id}:${symbol}`);
-      keys.push(`short_quantity:${id}:${deployment.symbol}`);
+      for (const sym of symbols) {
+        keys.push(`bought_quantity:${id}:${sym}`);
+        keys.push(`short_quantity:${id}:${sym}`);
+      }
     }
     for (const key of keys) {
       await client.del(key).catch(() => {});
@@ -576,10 +600,43 @@ async function clearStrategyHoldingsKeys(deployment) {
 }
 
 /**
+ * The final replayed tick to close one position at. A multi-symbol backtest
+ * only uses that position's own symbol's tick (finalTick.bySymbol): the
+ * single lastLtp belongs to whichever symbol finished last.
+ */
+export const finalTickForPosition = (deployment, pos, finalTick = {}) => {
+  const positive = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  const bySymbol = finalTick?.bySymbol && typeof finalTick.bySymbol === "object" ? finalTick.bySymbol : null;
+  const own = bySymbol ? bySymbol[String(pos.symbol || "").toUpperCase()] : null;
+  if (own && positive(own.lastLtp)) {
+    const at = positive(own.lastTickAt);
+    return { finalLtp: positive(own.lastLtp), finalTickAt: at ? new Date(at) : null };
+  }
+  if (backtestSymbolsOf(deployment).length > 1) return { finalLtp: null, finalTickAt: null };
+  const at = positive(finalTick?.lastTickAt);
+  return { finalLtp: positive(finalTick?.lastLtp), finalTickAt: at ? new Date(at) : null };
+};
+
+/**
+ * The symbol ids on a force-close trade. A Studio deployment trades several
+ * symbols and its own user_symbol_id / instrument_token are only its first,
+ * so the position's own ids win there.
+ */
+export const closeTradeSymbolIds = (deployment, pos) => {
+  const isSdk = Array.isArray(deployment.symbols) && deployment.symbols.length > 0;
+  return isSdk
+    ? { user_symbol_id: pos.user_symbol_id || deployment.user_symbol_id, instrument_token: pos.instrument_token || deployment.instrument_token }
+    : { user_symbol_id: deployment.user_symbol_id || pos.user_symbol_id, instrument_token: deployment.instrument_token || pos.instrument_token };
+};
+
+/**
  * Force-close any still-open positions at end of a backtest run via createTrade
  * so realised P&L, ledger and account balance stay consistent.
  *
- * @param {Object} finalTick - { lastLtp, lastTickAt } from the streamer's done
+ * @param {Object} finalTick - { lastLtp, lastTickAt, bySymbol } from the
+ *   streamer's done signal. bySymbol ({ SYMBOL: { lastLtp, lastTickAt } }) is
+ *   set for multi-symbol (Studio) backtests; a position is only ever closed at
+ *   its own symbol's final tick, never another symbol's.
  *   signal. This is the authoritative end-of-data mark: the position tracker is
  *   a separate consumer group that can still be behind the final ticks (or have
  *   never seen a position opened right at the end), so its cache is only a
@@ -587,12 +644,6 @@ async function clearStrategyHoldingsKeys(deployment) {
  */
 export const forceCloseOpenPositions = async (deployment, finalTick = {}) => {
   if (!deployment?._id) return { closed: 0, skipped: 0, stillOpen: 0 };
-
-  const finalLtpRaw = Number(finalTick?.lastLtp);
-  const finalLtp = Number.isFinite(finalLtpRaw) && finalLtpRaw > 0 ? finalLtpRaw : null;
-  const finalTickAtRaw = Number(finalTick?.lastTickAt);
-  const finalTickAt =
-    Number.isFinite(finalTickAtRaw) && finalTickAtRaw > 0 ? new Date(finalTickAtRaw) : null;
 
   const openPositions = await Position.find({
     deployment_id: deployment._id,
@@ -612,6 +663,7 @@ export const forceCloseOpenPositions = async (deployment, finalTick = {}) => {
   for (const pos of openPositions) {
     const liveCache = await readLiveCache(pos._id.toString());
     const cachedLtp = liveCache?.lastLtp > 0 ? liveCache.lastLtp : null;
+    const { finalLtp, finalTickAt } = finalTickForPosition(deployment, pos, finalTick);
     const price = finalLtp || cachedLtp || pos.last_ltp;
 
     if (!(price > 0) || !(pos.open_size > 0)) {
@@ -662,8 +714,7 @@ export const forceCloseOpenPositions = async (deployment, finalTick = {}) => {
         deployment_id: deployment._id,
         account_id: deployment.account_id || pos.account_id,
         strategy_id: deployment.strategy_id || pos.strategy_id,
-        user_symbol_id: deployment.user_symbol_id || pos.user_symbol_id,
-        instrument_token: deployment.instrument_token || pos.instrument_token,
+        ...closeTradeSymbolIds(deployment, pos),
         symbol: pos.symbol || deployment.symbol,
         type_of_order,
         quantity: pos.open_size,
@@ -973,6 +1024,13 @@ const resetLiquiditySweepRuntimeState = async (deployment) => {
   await resetDeploymentStrategyRuntimeState(deployment, { bumpEpoch: true });
 };
 
+/** Drops the failure details a FAILED run left on the deployment. */
+export const clearFailure = (deployment) => {
+  deployment.failure_reason = null;
+  deployment.failure_message = null;
+  deployment.failed_at = null;
+};
+
 /** "Manual" is the system-created per-account deployment; users cannot take that name. */
 const assertNotReservedDeploymentName = (name) => {
   if (typeof name === "string" && name.trim().toLowerCase() === MANUAL_DEPLOYMENT_NAME.toLowerCase()) {
@@ -983,15 +1041,39 @@ const assertNotReservedDeploymentName = (name) => {
 };
 
 export const createDeployment = async (userId, deploymentData) => {
-  const prepared = await prepareSymbolControlOnCreate(userId, deploymentData);
-
-  if (prepared.strategy_id) {
-    const strategy = await Strategy.findOne({
-      _id: prepared.strategy_id,
-      user_id: userId,
-    });
-    if (!strategy) {
+  let strategy = null;
+  if (deploymentData.strategy_id) {
+    // Own strategies, or any PUBLIC one that is not deleted (strategyAccess.canDeploy).
+    strategy = mongoose.isValidObjectId(deploymentData.strategy_id)
+      ? await Strategy.findById(deploymentData.strategy_id)
+      : null;
+    if (!canDeployStrategy(strategy, userId)) {
       throw new Error("Associated strategy not found");
+    }
+  }
+
+  // Symbol control (auto-picking an option strike) is for built-in service
+  // strategies only. A Studio deployment's symbols are fixed when it is
+  // created, so asking for it there is an error, not something to ignore.
+  if (strategy?.kind === "sdk") {
+    if (deploymentData.symbol_control?.enabled) {
+      const err = new Error("symbol_control is not supported for Studio strategies; choose the symbols directly");
+      err.statusCode = 400;
+      throw err;
+    }
+    deploymentData = { ...deploymentData };
+    delete deploymentData.symbol_control;
+  }
+  const prepared = strategy?.kind === "sdk" ? deploymentData : await prepareSymbolControlOnCreate(userId, deploymentData);
+
+  if (strategy) {
+    if (strategy.kind === "sdk") {
+      await prepareSdkDeployment(userId, strategy, prepared);
+    } else {
+      // Only Studio strategies carry these.
+      delete prepared.strategy_version_id;
+      delete prepared.symbols;
+      delete prepared.strategy_params;
     }
   }
 
@@ -1047,7 +1129,10 @@ export const createDeployment = async (userId, deploymentData) => {
     prepared.no_of_lots = 1;
   }
 
-  if (Array.isArray(prepared.timeframes) && prepared.timeframes.length > 0) {
+  if (prepared.strategy_version_id) {
+    // Studio: timeframes were set from the pinned version and already checked
+    // against the SDK's list (which includes 30m, 1h and 1d).
+  } else if (Array.isArray(prepared.timeframes) && prepared.timeframes.length > 0) {
     prepared.timeframes = prepared.timeframes.map(normalizeTimeframe);
   } else if (prepared.timeframe) {
     prepared.timeframes = [normalizeTimeframe(prepared.timeframe)];
@@ -1159,6 +1244,12 @@ export const updateDeployment = async (userId, id, updateData) => {
   const existing = await Deployment.findOne({ _id: id, user_id: userId }).populate("strategy_id");
   if (!existing) {
     throw new Error("Deployment not found");
+  }
+  // A Studio strategy's timeframes and data come from its pinned version.
+  if (existing.strategy_version_id && (sanitizedUpdate.timeframes !== undefined || sanitizedUpdate.data_mode !== undefined)) {
+    const err = new Error("Timeframes come from the strategy version and cannot be changed on this deployment");
+    err.statusCode = 400;
+    throw err;
   }
 
   const previousTimeframes = (Array.isArray(existing.timeframes) && existing.timeframes.length > 0)
@@ -1309,11 +1400,11 @@ export const deleteDeployment = async (userId, id) => {
 // --- Lifecycle Actions ---
 
 const VALID_TRANSITIONS = {
-  start: { from: ["SCHEDULED", "STOPPED", "COMPLETED"], to: "RUNNING" },
+  start: { from: ["SCHEDULED", "STOPPED", "COMPLETED", "FAILED"], to: "RUNNING" },
   stop: { from: ["RUNNING", "PAUSED"], to: "STOPPED" },
   pause: { from: ["RUNNING"], to: "PAUSED" },
   resume: { from: ["PAUSED"], to: "RUNNING" },
-  restart: { from: ["RUNNING", "PAUSED", "STOPPED", "COMPLETED"], to: "RUNNING" },
+  restart: { from: ["RUNNING", "PAUSED", "STOPPED", "COMPLETED", "FAILED"], to: "RUNNING" },
 };
 
 /**
@@ -1358,6 +1449,17 @@ export const transitionDeployment = async (userId, id, action, options = {}) => 
   // an in-flight tick cannot make the strategy open a fresh position mid-flatten.
   const shouldFlattenBacktest = action === "stop" && deployment.strategy_mode === "BACKTEST";
 
+  // A strategy its owner made PRIVATE or deleted takes no new starts from
+  // anyone else; deployments already running keep running (and may resume).
+  if (action === "start" || action === "restart") {
+    const strategy = await Strategy.findById(deployment.strategy_id);
+    if (!canDeployStrategy(strategy, userId)) {
+      const err = new Error("This strategy is no longer available to deploy");
+      err.statusCode = 409;
+      throw err;
+    }
+  }
+
   if (transition.to === "RUNNING") {
     const existingActive = await Deployment.findOne({
       _id: { $ne: deployment._id },
@@ -1378,6 +1480,8 @@ export const transitionDeployment = async (userId, id, action, options = {}) => 
   deployment.current_status = transition.to;
 
   if (action === "start" || action === "restart") {
+    // A fresh run: the last failure no longer describes it.
+    clearFailure(deployment);
     deployment.start_time = new Date();
     deployment.end_time = null;
     await resetBacktestDeployment(deployment);
@@ -1837,57 +1941,69 @@ export const syncAllDeploymentsToRedis = async ({ failLoud = false } = {}) => {
     const newKeysData = {};
 
     for (const dep of filterRoutableDeployments(runningDeployments)) {
-      const symbol = dep.symbol;
       const isBacktest = dep.strategy_mode === "BACKTEST";
       const isTest = isBacktest; // Only true historical backtests are isTest; PAPER is live simulation
-      const key = isBacktest ? `strategies:backtest:${symbol}` : `strategies:live:${symbol}`;
+      // A Studio deployment watches several symbols: it is listed under each,
+      // so the chooser routes every one of them and placeorder can find it.
+      const isSdk = Boolean(dep.strategy_version_id) && Array.isArray(dep.symbols) && dep.symbols.length > 0;
+      const watched = isSdk ? dep.symbols : [{ symbol: dep.symbol, instrument_token: dep.instrument_token }];
+      for (const watchedSymbol of watched) {
+        const symbol = watchedSymbol.symbol;
+        const key = isBacktest ? `strategies:backtest:${symbol}` : `strategies:live:${symbol}`;
 
-      if (!newKeysData[key]) {
-        newKeysData[key] = [];
+        if (!newKeysData[key]) {
+          newKeysData[key] = [];
+        }
+
+        const deploymentIdStr = dep._id.toString();
+        const stateEpoch = await ensureDeploymentStateEpoch(client, deploymentIdStr);
+        const timeframes = Array.isArray(dep.timeframes) && dep.timeframes.length > 0
+          ? dep.timeframes
+          : (dep.timeframe ? [dep.timeframe] : ["1m"]);
+        const data_mode = dep.data_mode || "timeframe";
+
+        newKeysData[key].push({
+          name: isSdk ? "user_strategy" : dep.strategy_id.strategy_name,
+          ...(isSdk && {
+            kind: "sdk",
+            strategy_version_id: dep.strategy_version_id.toString(),
+            symbols: dep.symbols.map((x) => ({ symbol: x.symbol, instrument_token: x.instrument_token, tradable: Boolean(x.tradable) })),
+            strategy_params: dep.strategy_params || {},
+          }),
+          isTest: isTest,
+          timeframes,
+          data_mode,
+          state_epoch: stateEpoch,
+          account_id: dep.account_id.account_id || dep.account_id._id.toString(),
+          user_symbol_id: dep.user_symbol_id ? dep.user_symbol_id.toString() : undefined,
+          instrument_token: watchedSymbol.instrument_token,
+          symbol,
+          strategy_id: dep.strategy_id._id.toString(),
+          deployment_id: deploymentIdStr,
+          user_id: dep.user_id.toString(),
+          strategy_mode: dep.strategy_mode,
+          account_type: dep.account_id.account_type,
+          is_internal_broker: dep.account_id.broker_id ? Boolean(dep.account_id.broker_id.is_internal) : true,
+          external_broker_id: dep.account_id.broker_id?.external_broker_id || null,
+          use_full_amount: dep.use_full_amount || false,
+          lot_size: Number(dep.lot_size) > 0 ? Number(dep.lot_size) : undefined,
+          no_of_lots: Number(dep.no_of_lots) >= 1 ? Number(dep.no_of_lots) : 1,
+          commission_type: dep.account_id.commission_type || "PERCENTAGE",
+          commission_rate: dep.account_id.commission_rate || 0,
+          target_pts: dep.strategy_id.target_pts !== undefined ? dep.strategy_id.target_pts : 500,
+          sl_pts: dep.strategy_id.sl_pts !== undefined ? dep.strategy_id.sl_pts : 500,
+          target_type: dep.strategy_id.target_type || "POINTS",
+          target_pct: dep.strategy_id.target_pct !== undefined ? dep.strategy_id.target_pct : 2,
+          sl_pct: dep.strategy_id.sl_pct !== undefined ? dep.strategy_id.sl_pct : 2,
+          advance_trade_decision: dep.strategy_id.advance_trade_decision || false,
+          params: dep.strategy_id.params || {},
+          backtest_run_id: dep.backtest_run_id || "",
+        });
       }
-
-      const deploymentIdStr = dep._id.toString();
-      const stateEpoch = await ensureDeploymentStateEpoch(client, deploymentIdStr);
-      const timeframes = Array.isArray(dep.timeframes) && dep.timeframes.length > 0
-        ? dep.timeframes
-        : (dep.timeframe ? [dep.timeframe] : ["1m"]);
-      const data_mode = dep.data_mode || "timeframe";
-
-      newKeysData[key].push({
-        name: dep.strategy_id.strategy_name,
-        isTest: isTest,
-        timeframes,
-        data_mode,
-        state_epoch: stateEpoch,
-        account_id: dep.account_id.account_id || dep.account_id._id.toString(),
-        user_symbol_id: dep.user_symbol_id ? dep.user_symbol_id.toString() : undefined,
-        instrument_token: dep.instrument_token,
-        symbol: dep.symbol,
-        strategy_id: dep.strategy_id._id.toString(),
-        deployment_id: deploymentIdStr,
-        user_id: dep.user_id.toString(),
-        strategy_mode: dep.strategy_mode,
-        account_type: dep.account_id.account_type,
-        is_internal_broker: dep.account_id.broker_id ? Boolean(dep.account_id.broker_id.is_internal) : true,
-        external_broker_id: dep.account_id.broker_id?.external_broker_id || null,
-        use_full_amount: dep.use_full_amount || false,
-        lot_size: Number(dep.lot_size) > 0 ? Number(dep.lot_size) : undefined,
-        no_of_lots: Number(dep.no_of_lots) >= 1 ? Number(dep.no_of_lots) : 1,
-        commission_type: dep.account_id.commission_type || "PERCENTAGE",
-        commission_rate: dep.account_id.commission_rate || 0,
-        target_pts: dep.strategy_id.target_pts !== undefined ? dep.strategy_id.target_pts : 500,
-        sl_pts: dep.strategy_id.sl_pts !== undefined ? dep.strategy_id.sl_pts : 500,
-        target_type: dep.strategy_id.target_type || "POINTS",
-        target_pct: dep.strategy_id.target_pct !== undefined ? dep.strategy_id.target_pct : 2,
-        sl_pct: dep.strategy_id.sl_pct !== undefined ? dep.strategy_id.sl_pct : 2,
-        advance_trade_decision: dep.strategy_id.advance_trade_decision || false,
-        params: dep.strategy_id.params || {},
-        backtest_run_id: dep.backtest_run_id || "",
-      });
 
       // Sync account balance to Redis (namespaced by deploymentId for backtest mode to prevent cross-deployment collision)
       const accountId = dep.account_id.account_id || dep.account_id._id.toString();
-      const balanceKey = usesDeploymentScopedBalance(dep) ? `account_balance:${deploymentIdStr}` : `account_balance:${accountId}`;
+      const balanceKey = usesDeploymentScopedBalance(dep) ? `account_balance:${dep._id.toString()}` : `account_balance:${accountId}`;
       const balanceData = { balance: dep.account_id.current_balance };
       try {
         if (typeof client.json?.set === 'function') {
