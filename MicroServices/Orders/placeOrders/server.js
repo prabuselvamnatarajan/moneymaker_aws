@@ -109,6 +109,10 @@ app.post('/', async (req, res) => {
     }
 
     const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.set(RETRY_SAFE_HEADER, 'false');
+        return res.status(400).send('Bad Request: the order must be a JSON object');
+    }
     // Broker execution details are set by this service after the broker
     // accepts, never taken from the caller.
     delete body.broker_execution;

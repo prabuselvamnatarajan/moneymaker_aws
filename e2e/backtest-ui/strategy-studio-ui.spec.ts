@@ -129,4 +129,19 @@ test.describe('BackTest UI — Strategy Studio', () => {
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
   });
+
+  test('TC-UI-STR-009: on a phone the editor keeps its width and the panels stack below it', async ({ page }) => {
+    await createStrategyViaUI(page, `e2e-ui-mobile-${uniqueSuffix()}`);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const editor = page.getByTestId('studio-editor');
+    const panels = page.getByRole('complementary', { name: 'Strategy details' });
+    await expect(editor).toBeVisible();
+    await expect(panels).toBeVisible();
+    const e = await editor.boundingBox();
+    const p = await panels.boundingBox();
+    expect(e && p).toBeTruthy();
+    expect(e!.width).toBeGreaterThan(300);
+    expect(p!.y).toBeGreaterThanOrEqual(e!.y + e!.height - 1);
+    await page.setViewportSize({ width: 1280, height: 800 });
+  });
 });

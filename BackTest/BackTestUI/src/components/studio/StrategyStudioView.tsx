@@ -181,7 +181,7 @@ export default function StrategyStudioView({ strategyId, accounts, symbols, onBa
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-4rem)] min-h-[560px]">
+    <div className="flex flex-col min-h-[560px] lg:h-[calc(100vh-4rem)]">
       {/* Top bar */}
       <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-slate-800 bg-slate-950">
         <button type="button" className={btn.ghost} onClick={back} aria-label="Back to My strategies"><ArrowLeft size={14} /></button>
@@ -216,8 +216,9 @@ export default function StrategyStudioView({ strategyId, accounts, symbols, onBa
         <div className="px-4 pt-2"><Banner tone="amber"><Lock size={12} className="inline mr-1" aria-hidden="true" />Locked by the platform. Edit only the unshaded blocks.</Banner></div>
       )}
 
-      <div className="flex flex-1 min-h-0">
-        <div className="flex-1 min-w-0 border-r border-slate-800">
+      {/* Phones and tablets: editor on top, panels below. Wide screens: side by side. */}
+      <div className="flex flex-col lg:flex-row flex-1 min-h-0">
+        <div className="h-[60vh] min-h-[360px] lg:h-auto lg:min-h-0 lg:flex-1 min-w-0 border-b lg:border-b-0 lg:border-r border-slate-800">
           <CodeEditor
             template={template}
             regions={loaded}
@@ -229,7 +230,7 @@ export default function StrategyStudioView({ strategyId, accounts, symbols, onBa
           />
         </div>
 
-        <aside className="w-80 shrink-0 flex flex-col bg-slate-950" aria-label="Strategy details">
+        <aside className="w-full lg:w-80 lg:shrink-0 flex flex-col bg-slate-950 min-h-[280px]" aria-label="Strategy details">
           <div role="tablist" aria-label="Studio panels" className="flex border-b border-slate-800">
             {(['problems', 'requirements', 'versions'] as Tab[]).map((t) => (
               <button

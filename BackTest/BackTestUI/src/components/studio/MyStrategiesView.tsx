@@ -148,7 +148,8 @@ export default function MyStrategiesView({ accounts, symbols, onOpenStudio, onOp
       )}
       {items && items.length > 0 && (
         <div className="overflow-x-auto rounded-xl border border-slate-800">
-          <table className="w-full text-xs">
+          {/* Keeps columns and action buttons readable on phones; the wrapper scrolls sideways. */}
+          <table className="w-full min-w-[720px] text-xs">
             <thead className="bg-slate-800/60">
               <tr className="text-left text-[10px] font-mono uppercase tracking-wider text-slate-400">
                 <th scope="col" className="px-4 py-2.5">Name</th>

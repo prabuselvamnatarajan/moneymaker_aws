@@ -527,23 +527,41 @@ const prepareSymbolControlOnCreate = async (userId, deploymentData) => {
   };
 };
 
+/**
+ * The symbols a backtest replays: every watched symbol of a Studio (SDK)
+ * deployment, otherwise the deployment's one symbol. The gateway waits for
+ * a done signal from each, so each needs its own replay.
+ */
+export const backtestSymbolsOf = (deployment) => {
+  const list = Array.isArray(deployment?.symbols) && deployment.symbols.length
+    ? deployment.symbols.map((s) => s.symbol)
+    : [deployment?.symbol];
+  return [...new Set(list.filter(Boolean).map((s) => String(s)))];
+};
+
+export const backtestTriggerUrls = (deployment, runId) => {
+  const date = deployment.backtest_date || new Date().toISOString().slice(0, 10);
+  const timeMs = (deployment.backtest_speed !== undefined && deployment.backtest_speed !== null) ? deployment.backtest_speed : 0;
+  const base = process.env.BACKTEST_CLIENT_URL || "http://backtest-client";
+  return backtestSymbolsOf(deployment).map((symbolName) =>
+    `${base}/?symbolName=${encodeURIComponent(symbolName)}&date=${encodeURIComponent(date)}&time_ms=${timeMs}&deployment_id=${encodeURIComponent(deployment._id.toString())}&run_id=${runId}`);
+};
+
 const triggerBacktestIfNeeded = async (deployment) => {
   if (deployment.strategy_mode === "BACKTEST" && deployment.current_status === "RUNNING") {
-    const symbolName = deployment.symbol;
-    const date = deployment.backtest_date || new Date().toISOString().slice(0, 10);
-    const timeMs = (deployment.backtest_speed !== undefined && deployment.backtest_speed !== null) ? deployment.backtest_speed : 0;
-    
     const runId = Date.now().toString();
     deployment.backtest_run_id = runId;
     await deployment.save();
     await syncAllDeploymentsToRedis();
-    
-    const triggerUrl = `${process.env.BACKTEST_CLIENT_URL || "http://backtest-client"}/?symbolName=${encodeURIComponent(symbolName)}&date=${encodeURIComponent(date)}&time_ms=${timeMs}&deployment_id=${encodeURIComponent(deployment._id.toString())}&run_id=${runId}`;
-    console.log(`[Backtest] Triggering backtest client with run_id ${runId}: ${triggerUrl}`);
-    fetch(triggerUrl)
-      .then(res => res.text())
-      .then(body => console.log(`[Backtest] Trigger response: ${body}`))
-      .catch(err => console.error(`[Backtest] Error triggering backtest: ${err.message}`));
+
+    // One replay per symbol, all with the same run_id.
+    for (const triggerUrl of backtestTriggerUrls(deployment, runId)) {
+      console.log(`[Backtest] Triggering backtest client with run_id ${runId}: ${triggerUrl}`);
+      fetch(triggerUrl)
+        .then(res => res.text())
+        .then(body => console.log(`[Backtest] Trigger response: ${body}`))
+        .catch(err => console.error(`[Backtest] Error triggering backtest: ${err.message}`));
+    }
   }
 };
 
@@ -552,7 +570,11 @@ async function clearStrategyHoldingsKeys(deployment) {
   if (!redisUrl || !deployment?._id) return;
   const deploymentId = deployment._id.toString();
   const altDeploymentId = deployment.deployment_id ? String(deployment.deployment_id) : null;
-  const symbol = String(deployment.symbol || "").toUpperCase();
+  const symbols = new Set();
+  for (const sym of backtestSymbolsOf(deployment)) {
+    symbols.add(sym);
+    symbols.add(sym.toUpperCase());
+  }
   let client;
   try {
     client = createClient({ url: redisUrl });
@@ -562,10 +584,10 @@ async function clearStrategyHoldingsKeys(deployment) {
     if (altDeploymentId && altDeploymentId !== deploymentId) ids.push(altDeploymentId);
     const keys = [];
     for (const id of ids) {
-      keys.push(`bought_quantity:${id}:${symbol}`);
-      keys.push(`bought_quantity:${id}:${deployment.symbol}`);
-      keys.push(`short_quantity:${id}:${symbol}`);
-      keys.push(`short_quantity:${id}:${deployment.symbol}`);
+      for (const sym of symbols) {
+        keys.push(`bought_quantity:${id}:${sym}`);
+        keys.push(`short_quantity:${id}:${sym}`);
+      }
     }
     for (const key of keys) {
       await client.del(key).catch(() => {});
@@ -578,10 +600,43 @@ async function clearStrategyHoldingsKeys(deployment) {
 }
 
 /**
+ * The final replayed tick to close one position at. A multi-symbol backtest
+ * only uses that position's own symbol's tick (finalTick.bySymbol): the
+ * single lastLtp belongs to whichever symbol finished last.
+ */
+export const finalTickForPosition = (deployment, pos, finalTick = {}) => {
+  const positive = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  const bySymbol = finalTick?.bySymbol && typeof finalTick.bySymbol === "object" ? finalTick.bySymbol : null;
+  const own = bySymbol ? bySymbol[String(pos.symbol || "").toUpperCase()] : null;
+  if (own && positive(own.lastLtp)) {
+    const at = positive(own.lastTickAt);
+    return { finalLtp: positive(own.lastLtp), finalTickAt: at ? new Date(at) : null };
+  }
+  if (backtestSymbolsOf(deployment).length > 1) return { finalLtp: null, finalTickAt: null };
+  const at = positive(finalTick?.lastTickAt);
+  return { finalLtp: positive(finalTick?.lastLtp), finalTickAt: at ? new Date(at) : null };
+};
+
+/**
+ * The symbol ids on a force-close trade. A Studio deployment trades several
+ * symbols and its own user_symbol_id / instrument_token are only its first,
+ * so the position's own ids win there.
+ */
+export const closeTradeSymbolIds = (deployment, pos) => {
+  const isSdk = Array.isArray(deployment.symbols) && deployment.symbols.length > 0;
+  return isSdk
+    ? { user_symbol_id: pos.user_symbol_id || deployment.user_symbol_id, instrument_token: pos.instrument_token || deployment.instrument_token }
+    : { user_symbol_id: deployment.user_symbol_id || pos.user_symbol_id, instrument_token: deployment.instrument_token || pos.instrument_token };
+};
+
+/**
  * Force-close any still-open positions at end of a backtest run via createTrade
  * so realised P&L, ledger and account balance stay consistent.
  *
- * @param {Object} finalTick - { lastLtp, lastTickAt } from the streamer's done
+ * @param {Object} finalTick - { lastLtp, lastTickAt, bySymbol } from the
+ *   streamer's done signal. bySymbol ({ SYMBOL: { lastLtp, lastTickAt } }) is
+ *   set for multi-symbol (Studio) backtests; a position is only ever closed at
+ *   its own symbol's final tick, never another symbol's.
  *   signal. This is the authoritative end-of-data mark: the position tracker is
  *   a separate consumer group that can still be behind the final ticks (or have
  *   never seen a position opened right at the end), so its cache is only a
@@ -589,12 +644,6 @@ async function clearStrategyHoldingsKeys(deployment) {
  */
 export const forceCloseOpenPositions = async (deployment, finalTick = {}) => {
   if (!deployment?._id) return { closed: 0, skipped: 0, stillOpen: 0 };
-
-  const finalLtpRaw = Number(finalTick?.lastLtp);
-  const finalLtp = Number.isFinite(finalLtpRaw) && finalLtpRaw > 0 ? finalLtpRaw : null;
-  const finalTickAtRaw = Number(finalTick?.lastTickAt);
-  const finalTickAt =
-    Number.isFinite(finalTickAtRaw) && finalTickAtRaw > 0 ? new Date(finalTickAtRaw) : null;
 
   const openPositions = await Position.find({
     deployment_id: deployment._id,
@@ -614,6 +663,7 @@ export const forceCloseOpenPositions = async (deployment, finalTick = {}) => {
   for (const pos of openPositions) {
     const liveCache = await readLiveCache(pos._id.toString());
     const cachedLtp = liveCache?.lastLtp > 0 ? liveCache.lastLtp : null;
+    const { finalLtp, finalTickAt } = finalTickForPosition(deployment, pos, finalTick);
     const price = finalLtp || cachedLtp || pos.last_ltp;
 
     if (!(price > 0) || !(pos.open_size > 0)) {
@@ -664,8 +714,7 @@ export const forceCloseOpenPositions = async (deployment, finalTick = {}) => {
         deployment_id: deployment._id,
         account_id: deployment.account_id || pos.account_id,
         strategy_id: deployment.strategy_id || pos.strategy_id,
-        user_symbol_id: deployment.user_symbol_id || pos.user_symbol_id,
-        instrument_token: deployment.instrument_token || pos.instrument_token,
+        ...closeTradeSymbolIds(deployment, pos),
         symbol: pos.symbol || deployment.symbol,
         type_of_order,
         quantity: pos.open_size,
@@ -975,6 +1024,13 @@ const resetLiquiditySweepRuntimeState = async (deployment) => {
   await resetDeploymentStrategyRuntimeState(deployment, { bumpEpoch: true });
 };
 
+/** Drops the failure details a FAILED run left on the deployment. */
+export const clearFailure = (deployment) => {
+  deployment.failure_reason = null;
+  deployment.failure_message = null;
+  deployment.failed_at = null;
+};
+
 /** "Manual" is the system-created per-account deployment; users cannot take that name. */
 const assertNotReservedDeploymentName = (name) => {
   if (typeof name === "string" && name.trim().toLowerCase() === MANUAL_DEPLOYMENT_NAME.toLowerCase()) {
@@ -985,16 +1041,32 @@ const assertNotReservedDeploymentName = (name) => {
 };
 
 export const createDeployment = async (userId, deploymentData) => {
-  const prepared = await prepareSymbolControlOnCreate(userId, deploymentData);
-
-  if (prepared.strategy_id) {
+  let strategy = null;
+  if (deploymentData.strategy_id) {
     // Own strategies, or any PUBLIC one that is not deleted (strategyAccess.canDeploy).
-    const strategy = mongoose.isValidObjectId(prepared.strategy_id)
-      ? await Strategy.findById(prepared.strategy_id)
+    strategy = mongoose.isValidObjectId(deploymentData.strategy_id)
+      ? await Strategy.findById(deploymentData.strategy_id)
       : null;
     if (!canDeployStrategy(strategy, userId)) {
       throw new Error("Associated strategy not found");
     }
+  }
+
+  // Symbol control (auto-picking an option strike) is for built-in service
+  // strategies only. A Studio deployment's symbols are fixed when it is
+  // created, so asking for it there is an error, not something to ignore.
+  if (strategy?.kind === "sdk") {
+    if (deploymentData.symbol_control?.enabled) {
+      const err = new Error("symbol_control is not supported for Studio strategies; choose the symbols directly");
+      err.statusCode = 400;
+      throw err;
+    }
+    deploymentData = { ...deploymentData };
+    delete deploymentData.symbol_control;
+  }
+  const prepared = strategy?.kind === "sdk" ? deploymentData : await prepareSymbolControlOnCreate(userId, deploymentData);
+
+  if (strategy) {
     if (strategy.kind === "sdk") {
       await prepareSdkDeployment(userId, strategy, prepared);
     } else {
@@ -1408,6 +1480,8 @@ export const transitionDeployment = async (userId, id, action, options = {}) => 
   deployment.current_status = transition.to;
 
   if (action === "start" || action === "restart") {
+    // A fresh run: the last failure no longer describes it.
+    clearFailure(deployment);
     deployment.start_time = new Date();
     deployment.end_time = null;
     await resetBacktestDeployment(deployment);

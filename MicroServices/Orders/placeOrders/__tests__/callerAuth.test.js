@@ -65,4 +65,13 @@ describe('placeorder HTTP endpoint refuses unauthenticated calls', () => {
         });
         assert.equal(res.status, 401);
     });
+
+    it('TC-SEC-039: an authenticated call whose body is not a JSON object gets 400, not a crash', async () => {
+        const headers = { 'X-Service-Name': 'strategies', 'X-Service-Token': TOKEN };
+        const noBody = await fetch(base, { method: 'POST', headers });
+        assert.equal(noBody.status, 400);
+        const list = await fetch(base, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '[]' });
+        assert.equal(list.status, 400);
+        assert.equal(list.headers.get('x-order-retry-safe'), 'false');
+    });
 });

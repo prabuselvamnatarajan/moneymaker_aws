@@ -76,7 +76,7 @@ async function pollOnce() {
               `stopping (final tick ltp=${flag.last_ltp})`
           );
           await transitionDeployment(dep.user_id, id, "stop", {
-            finalTick: { lastLtp: flag.last_ltp, lastTickAt: flag.last_tick_at },
+            finalTick: { lastLtp: flag.last_ltp, lastTickAt: flag.last_tick_at, bySymbol: flag.last_by_symbol || null },
           });
           await client.del(key).catch(() => {});
           console.log(`[BacktestCompletion] Stopped deployment ${id}`);
