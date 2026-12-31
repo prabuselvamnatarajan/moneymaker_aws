@@ -5,6 +5,9 @@
 #   mm-strategy  built-in strategy services: read their own input topics only
 #   mm-gateway   strategy-gateway: read the Studio strategy topics only
 # Runner pods have no Kafka access at all (no route, no credentials).
+# It also creates the topics that read-only principals consume: they may
+# not create topics themselves, so on a fresh cluster their first subscribe
+# would otherwise fail with TOPIC_AUTHORIZATION_FAILED.
 # The Job is safe to re-run; deploy-k8s.sh deletes the old one first.
 apiVersion: v1
 kind: ConfigMap
@@ -25,6 +28,18 @@ data:
     sasl.mechanism=SCRAM-SHA-512
     sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="${KAFKA_ADMIN_USER}" password="${KAFKA_ADMIN_PASSWORD}";
     CONF
+    # Topics consumed by mm-strategy and mm-gateway, which have no Create
+    # right. Partitions and replication come from the broker defaults, the
+    # same as an auto-created topic.
+    CONSUMED_TOPICS="user_strategy_live_data user_strategy_backtest_data"
+    for t in msb liquidity_sweep msb_pts; do
+      for m in live backtest; do CONSUMED_TOPICS="$CONSUMED_TOPICS ${t}_${m}_data"; done
+    done
+    for t in $CONSUMED_TOPICS; do
+      /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server "$B" --command-config "$CFG" --create --if-not-exists --topic "$t" >/dev/null
+    done
+    echo "Kafka topics ready"
+
     acl() { /opt/bitnami/kafka/bin/kafka-acls.sh --bootstrap-server "$B" --command-config "$CFG" --add --force "$@" >/dev/null; }
 
     # mm-platform: market data ingest, splitter, timeframes, chooser, storers,

@@ -489,6 +489,14 @@ class KafkaAuth(unittest.TestCase):
         self.assertEqual(env["KAFKA_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"]["key"], "KAFKA_BROKER_PASSWORD")
         self.assertIn("delete job kafka-acls", read("scripts/deploy-k8s.sh"))
 
+    def test_tc_sec_038_topics_read_only_principals_consume_are_precreated(self):
+        # mm-strategy and mm-gateway may not create topics, so the ACL job
+        # creates every topic they read before they first subscribe.
+        self.assertIn("kafka-topics.sh", self.script)
+        self.assertIn("--create --if-not-exists", self.script)
+        self.assertIn('CONSUMED_TOPICS="user_strategy_live_data user_strategy_backtest_data"', self.script)
+        self.assertIn("for t in msb liquidity_sweep msb_pts", self.script.split("CONSUMED_TOPICS=")[1])
+
     def test_tc_sec_036_only_brokers_reach_zookeeper(self):
         spec = self.policies["zookeeper-ingress"]
         self.assertEqual(spec["podSelector"]["matchLabels"], {"app": "zookeeper"})
