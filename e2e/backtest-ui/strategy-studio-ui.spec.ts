@@ -33,12 +33,17 @@ test.describe('BackTest UI — Strategy Studio', () => {
 
   test('TC-UI-STR-001: typing into a locked block changes nothing and says why', async ({ page }) => {
     await createStrategyViaUI(page, `e2e-ui-locked-${uniqueSuffix()}`);
-    const before = await editorText(page);
-    await page.locator('.view-lines .view-line').nth(1).click(); // the locked import line
+    const lockedLine = page.locator('.view-lines .view-line').nth(1); // the locked import line
+    const before = await lockedLine.innerText();
+    await lockedLine.click();
     await page.keyboard.press('End');
     await page.keyboard.type('zzz');
     await expect(page.getByText('Locked by the platform. Edit only the unshaded blocks.')).toBeVisible();
-    expect(await editorText(page)).toBe(before);
+    // Compare the locked line and look for the typed text, not the whole
+    // rendered view: Monaco renders only the lines that fit, and the banner
+    // shortens the editor, so fewer lines are on screen afterwards.
+    expect(await lockedLine.innerText()).toBe(before);
+    expect(await editorText(page)).not.toContain('zzz');
   });
 
   test('TC-UI-STR-002: a validation problem jumps to its line and keeps Publish disabled', async ({ page }) => {
